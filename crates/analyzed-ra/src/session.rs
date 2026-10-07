@@ -511,9 +511,6 @@ impl crate::global_state::GlobalState {
                 );
                 None
             }
-            super::Task::FetchedProcMacros(progress) => {
-                self.handle_shared_proc_macro_progress(progress)
-            }
             super::Task::SharedReloadReady(operation) => {
                 self.handle_shared_reload_ready(operation);
                 None
@@ -626,9 +623,8 @@ fn pending_analysis(
     move |sender| {
         let (analysis, snapshot) = analysis.0.activate_snapshot();
         let (pending, tasks) = crossbeam_channel::unbounded();
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            f(AssertUnwindSafe(analysis), pending)
-        }));
+        let result =
+            std::panic::catch_unwind(AssertUnwindSafe(|| f(AssertUnwindSafe(analysis), pending)));
         if snapshot.replayable() {
             sender.send(retry).unwrap();
         } else if let Err(payload) = result {

@@ -26,7 +26,7 @@ pub fn load_workspace_change(
     ws: ProjectWorkspace,
     extra_env: &FxHashMap<String, Option<String>>,
     load_config: &LoadCargoConfig,
-    ignored_proc_macros: &[(Box<str>, Vec<Box<str>>) ],
+    ignored_proc_macros: &[(Box<str>, Vec<Box<str>>)],
     proc_macro_server: Option<Result<ProcMacroClient, ProcMacroLoadingError>>,
     proc_macro_state: ProcMacroLoadState,
     mut allocate_file_id: impl FnMut(FileId, &VfsPath) -> FileId,
@@ -48,15 +48,9 @@ pub fn load_workspace_change(
             let path = vfs::VfsPath::from(path.to_path_buf());
             vfs.set_file_contents(path.clone(), contents);
             vfs.file_id(&path).and_then(|(file_id, excluded)| {
-                (excluded == vfs::FileExcluded::No)
-                    .then(|| {
-                        analyzed_file_id(
-                            file_id,
-                            &path,
-                            &mut file_id_map,
-                            &mut allocate_file_id,
-                        )
-                    })
+                (excluded == vfs::FileExcluded::No).then(|| {
+                    analyzed_file_id(file_id, &path, &mut file_id_map, &mut allocate_file_id)
+                })
             })
         },
         extra_env,
@@ -212,7 +206,7 @@ fn log_proc_macro_server(
 pub fn collect_proc_macros(
     proc_macro_server: &Option<Result<ProcMacroClient, ProcMacroLoadingError>>,
     proc_macro_paths: ProcMacroPaths,
-    ignored_proc_macros: &[(Box<str>, Vec<Box<str>>) ],
+    ignored_proc_macros: &[(Box<str>, Vec<Box<str>>)],
     state: ProcMacroLoadState,
     progress: &dyn Fn(&AbsPath),
 ) -> Vec<ProcMacroLoad> {
@@ -221,9 +215,9 @@ pub fn collect_proc_macros(
         ProcMacroLoadState::Disabled => Err(ProcMacroLoadingError::Disabled),
         ProcMacroLoadState::Ready => match proc_macro_server {
             Some(Ok(server)) => Ok(server),
-            Some(Err(error)) => {
-                Err(ProcMacroLoadingError::ProcMacroSrvError(error.to_string().into_boxed_str()))
-            }
+            Some(Err(error)) => Err(ProcMacroLoadingError::ProcMacroSrvError(
+                error.to_string().into_boxed_str(),
+            )),
             None => Err(ProcMacroLoadingError::ProcMacroSrvError(
                 "proc-macro-srv is not running, workspace is missing a sysroot".into(),
             )),
@@ -237,7 +231,9 @@ pub fn collect_proc_macros(
                 progress(&path);
                 let ignored = ignored_proc_macros
                     .iter()
-                    .find_map(|(name, macros)| eq_ignore_underscore(name, &crate_name).then_some(macros))
+                    .find_map(|(name, macros)| {
+                        eq_ignore_underscore(name, &crate_name).then_some(macros)
+                    })
                     .map_or(&[][..], Vec::as_slice);
                 server
                     .clone()
@@ -260,7 +256,10 @@ fn eq_ignore_underscore(s1: &str, s2: &str) -> bool {
 fn drain_loader(receiver: &Receiver<vfs::loader::Message>, vfs: &mut vfs::Vfs) {
     while let Ok(task) = receiver.recv() {
         match task {
-            vfs::loader::Message::Progress { n_done: LoadingProgress::Finished, .. } => break,
+            vfs::loader::Message::Progress {
+                n_done: LoadingProgress::Finished,
+                ..
+            } => break,
             vfs::loader::Message::Progress { .. } => (),
             vfs::loader::Message::Loaded { files } | vfs::loader::Message::Changed { files } => {
                 let _p =
@@ -295,8 +294,7 @@ fn analyzed_source_root(
             .path_for_file(&file_id)
             .expect("source root file must have a path")
             .clone();
-        let mapped_file_id =
-            analyzed_file_id(file_id, &path, file_id_map, allocate_file_id);
+        let mapped_file_id = analyzed_file_id(file_id, &path, file_id_map, allocate_file_id);
         file_set.insert(mapped_file_id, path);
     }
 

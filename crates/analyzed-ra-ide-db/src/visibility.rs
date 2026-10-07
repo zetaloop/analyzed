@@ -8,10 +8,7 @@ use vfs::FileId;
 use crate::RootDatabase;
 
 impl RootDatabase {
-    pub fn with_visible_files(
-        mut self,
-        visible_files: Arc<FxHashSet<FileId>>,
-    ) -> RootDatabase {
+    pub fn with_visible_files(mut self, visible_files: Arc<FxHashSet<FileId>>) -> RootDatabase {
         self.visible_files = Some(visible_files);
         self
     }
@@ -34,14 +31,17 @@ impl RootDatabase {
         &self,
         crates: impl IntoIterator<Item = BaseCrate>,
     ) -> Vec<BaseCrate> {
-        crates.into_iter().filter(|&krate| self.is_crate_visible(krate)).collect()
+        crates
+            .into_iter()
+            .filter(|&krate| self.is_crate_visible(krate))
+            .collect()
     }
 
-    pub fn visible_hir_crates(
-        &self,
-        crates: impl IntoIterator<Item = HirCrate>,
-    ) -> Vec<HirCrate> {
-        crates.into_iter().filter(|&krate| self.is_hir_crate_visible(krate)).collect()
+    pub fn visible_hir_crates(&self, crates: impl IntoIterator<Item = HirCrate>) -> Vec<HirCrate> {
+        crates
+            .into_iter()
+            .filter(|&krate| self.is_hir_crate_visible(krate))
+            .collect()
     }
 }
 
@@ -79,4 +79,3 @@ pub(crate) fn visible_symbols<'db, T>(
         }
     }
 }
-

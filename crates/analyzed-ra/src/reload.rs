@@ -14,7 +14,7 @@ use crate::{
     },
     main_loop::Task,
     op_queue::Cause,
-    reload::{BuildDataProgress, ProjectWorkspaceProgress},
+    reload::{BuildDataProgress, ProcMacroProgress, ProjectWorkspaceProgress},
     shared_analyzer::SharedAnalyzerOperationToken,
 };
 
@@ -236,16 +236,18 @@ impl GlobalState {
                             continuation,
                             progress.as_ref(),
                         ) {
-                        Ok(session) => match session.workspaces() {
-                            Ok((workspaces, build_data_loaded)) => Some(FetchWorkspaceResponse {
-                                workspaces,
-                                force_crate_graph_reload,
-                                shared: session.runtime(),
-                                reload_id,
-                                adopted: adopted || can_adopt && build_data_loaded,
-                            }),
-                            Err(error) => fallback(error),
-                        },
+                            Ok(session) => match session.workspaces() {
+                                Ok((workspaces, build_data_loaded)) => {
+                                    Some(FetchWorkspaceResponse {
+                                        workspaces,
+                                        force_crate_graph_reload,
+                                        shared: session.runtime(),
+                                        reload_id,
+                                        adopted: adopted || can_adopt && build_data_loaded,
+                                    })
+                                }
+                                Err(error) => fallback(error),
+                            },
                             Err(error) => fallback(error),
                         }
                     }
@@ -705,121 +707,109 @@ impl GlobalState {
         self._fetch_build_data(cause);
     }
 
-    pub(crate) fn handle_shared_proc_macro_progress(
+    pub(crate) fn finish_proc_macros(
         &mut self,
-        progress: crate::shared_analyzer::SharedProcMacroProgress,
-    ) -> Option<Duration> {
-        let (state, message, cancellation_time) = match progress {
-            crate::shared_analyzer::SharedProcMacroProgress::Begin => {
-                (crate::lsp::utils::Progress::Begin, None, None)
-            }
-            crate::shared_analyzer::SharedProcMacroProgress::Report(message) => {
-                (crate::lsp::utils::Progress::Report, Some(message), None)
-            }
-            crate::shared_analyzer::SharedProcMacroProgress::End(response) => {
-                self.fetch_proc_macros_queue.op_completed(true);
-                let response_current = self
-                    .proc_macro_operation
+        response: crate::shared_analyzer::SharedProcMacroLoadResponse,
+        elapsed: &mut Option<Duration>,
+    ) -> (Option<crate::lsp::utils::Progress>, Option<String>) {
+        self.fetch_proc_macros_queue.op_completed(true);
+        let response_current = self
+            .proc_macro_operation
+            .as_ref()
+            .is_some_and(|operation| self.shared.operation_token_matches(operation));
+        let mut retry = !response_current;
+        if response_current {
+            match self.shared.commit_proc_macro_load(
+                response,
+                self.proc_macro_operation
                     .as_ref()
-                    .is_some_and(|operation| self.shared.operation_token_matches(operation));
-                let mut retry = !response_current;
-                if response_current {
-                    match self.shared.commit_proc_macro_load(
-                        response,
-                        self.proc_macro_operation
-                            .as_ref()
-                            .expect("shared proc-macro response has an operation"),
-                    ) {
-                        Ok(true) => {
-                            if self.rebuilding_proc_macros.take().is_some() {
-                                self.shared.finish_rebuild(Ok(()));
-                                self.finish_shared_operation(false);
-                            } else if self.shared.finish_reload(Ok(())) {
-                                self.finish_shared_operation(false);
-                            }
-                        }
-                        Ok(false) => retry = true,
-                        Err(error) => {
-                            tracing::error!(%error, "failed to commit shared proc macros");
-                            let message = format!("{error:#}");
-                            if self.rebuilding_proc_macros.take().is_some() {
-                                self.shared
-                                    .finish_rebuild(Err(anyhow::format_err!("{message}")));
-                                self.finish_shared_operation(true);
-                            } else if self
-                                .shared
-                                .finish_reload(Err(anyhow::format_err!("{message}")))
-                            {
-                                self.finish_shared_operation(true);
-                            } else if self
-                                .proc_macro_operation
-                                .as_ref()
-                                .is_some_and(|operation| {
-                                    self.shared.normal_operation_matches(operation)
-                                })
-                                && self.shared.finish_normal_operation(Err(anyhow::format_err!(
-                                    "{message}"
-                                )))
-                            {
-                                self.clear_stage_operations();
-                            }
-                        }
+                    .expect("shared proc-macro response has an operation"),
+            ) {
+                Ok(true) => {
+                    if self.rebuilding_proc_macros.take().is_some() {
+                        self.shared.finish_rebuild(Ok(()));
+                        self.finish_shared_operation(false);
+                    } else if self.shared.finish_reload(Ok(())) {
+                        self.finish_shared_operation(false);
                     }
                 }
-                self.refresh_proc_macro_clients();
-                let cancellation_time = self.finish_loading_crate_graph();
-                let normal_operation_current = self
-                    .proc_macro_operation
-                    .as_ref()
-                    .is_some_and(|operation| self.shared.normal_operation_matches(operation));
-                if retry {
+                Ok(false) => retry = true,
+                Err(error) => {
+                    tracing::error!(%error, "failed to commit shared proc macros");
+                    let message = format!("{error:#}");
                     if self.rebuilding_proc_macros.take().is_some() {
-                        self.rebuild_proc_macros = true;
-                        self.fetch_build_data_queue
-                            .request_op("shared proc-macro result became stale".to_owned(), ());
-                    } else {
-                        if !self.reload_pending
-                            && !self.proc_macro_clients_failed
-                            && normal_operation_current
-                            && self.shared.finish_normal_operation(Err(anyhow::format_err!(
-                                "shared proc-macro result became stale"
-                            )))
-                        {
-                            self.clear_stage_operations();
-                        }
-                        self.advance_reload();
-                    }
-                    if self.config.expand_proc_macros()
-                        && !self.rebuild_proc_macros
-                        && self.shared.proc_macros_pending()
-                        && !self.fetch_proc_macros_queue.op_requested()
-                        && !self.fetch_proc_macros_queue.op_in_progress()
+                        self.shared
+                            .finish_rebuild(Err(anyhow::format_err!("{message}")));
+                        self.finish_shared_operation(true);
+                    } else if self
+                        .shared
+                        .finish_reload(Err(anyhow::format_err!("{message}")))
                     {
-                        self.fetch_proc_macros_queue.request_op(
-                            "shared proc-macro result became stale".to_owned(),
-                            (ChangeWithProcMacros::default(), Vec::new()),
-                        );
-                    } else if !self.reload_pending
-                        && !self.proc_macro_clients_failed
-                        && !self.shared.proc_macros_pending()
-                        && normal_operation_current
-                        && self.shared.finish_normal_operation(Ok(()))
+                        self.finish_shared_operation(true);
+                    } else if self
+                        .proc_macro_operation
+                        .as_ref()
+                        .is_some_and(|operation| self.shared.normal_operation_matches(operation))
+                        && self
+                            .shared
+                            .finish_normal_operation(Err(anyhow::format_err!("{message}")))
                     {
                         self.clear_stage_operations();
                     }
-                } else if !self.reload_pending
+                }
+            }
+        }
+        self.refresh_proc_macro_clients();
+        let cancellation_time = self.finish_loading_crate_graph();
+        let normal_operation_current = self
+            .proc_macro_operation
+            .as_ref()
+            .is_some_and(|operation| self.shared.normal_operation_matches(operation));
+        if retry {
+            if self.rebuilding_proc_macros.take().is_some() {
+                self.rebuild_proc_macros = true;
+                self.fetch_build_data_queue
+                    .request_op("shared proc-macro result became stale".to_owned(), ());
+            } else {
+                if !self.reload_pending
                     && !self.proc_macro_clients_failed
-                    && !self.shared.proc_macros_pending()
                     && normal_operation_current
-                    && self.shared.finish_normal_operation(Ok(()))
+                    && self.shared.finish_normal_operation(Err(anyhow::format_err!(
+                        "shared proc-macro result became stale"
+                    )))
                 {
                     self.clear_stage_operations();
                 }
-                (crate::lsp::utils::Progress::End, None, cancellation_time)
+                self.advance_reload();
             }
-        };
-        self.report_progress("Loading proc-macros", state, message, None, None);
-        cancellation_time
+            if self.config.expand_proc_macros()
+                && !self.rebuild_proc_macros
+                && self.shared.proc_macros_pending()
+                && !self.fetch_proc_macros_queue.op_requested()
+                && !self.fetch_proc_macros_queue.op_in_progress()
+            {
+                self.fetch_proc_macros_queue.request_op(
+                    "shared proc-macro result became stale".to_owned(),
+                    (ChangeWithProcMacros::default(), Vec::new()),
+                );
+            } else if !self.reload_pending
+                && !self.proc_macro_clients_failed
+                && !self.shared.proc_macros_pending()
+                && normal_operation_current
+                && self.shared.finish_normal_operation(Ok(()))
+            {
+                self.clear_stage_operations();
+            }
+        } else if !self.reload_pending
+            && !self.proc_macro_clients_failed
+            && !self.shared.proc_macros_pending()
+            && normal_operation_current
+            && self.shared.finish_normal_operation(Ok(()))
+        {
+            self.clear_stage_operations();
+        }
+        *elapsed = cancellation_time;
+        (Some(crate::lsp::utils::Progress::End), None)
     }
 
     pub(crate) fn fetch_proc_macros(
@@ -856,16 +846,18 @@ impl GlobalState {
         }
         self.proc_macro_operation = Some(self.shared.operation_token());
         let Some(request) = self.shared.proc_macro_load_request() else {
-            self.handle_shared_proc_macro_progress(
-                crate::shared_analyzer::SharedProcMacroProgress::Begin,
+            self.handle_task(
+                &mut Vec::new(),
+                Task::LoadProcMacros(ProcMacroProgress::Begin),
             );
-            self.handle_shared_proc_macro_progress(
-                crate::shared_analyzer::SharedProcMacroProgress::End(
+            self.handle_task(
+                &mut Vec::new(),
+                Task::LoadProcMacros(ProcMacroProgress::End(
                     crate::shared_analyzer::SharedProcMacroLoadResponse {
                         generation: self.shared.workspace_generation(),
                         workspaces: Vec::new(),
                     },
-                ),
+                )),
             );
             return;
         };
@@ -873,22 +865,16 @@ impl GlobalState {
             .handle
             .spawn_with_sender(ThreadIntent::Worker, move |sender| {
                 if sender
-                    .send(Task::FetchedProcMacros(
-                        crate::shared_analyzer::SharedProcMacroProgress::Begin,
-                    ))
+                    .send(Task::LoadProcMacros(ProcMacroProgress::Begin))
                     .is_err()
                 {
                     return;
                 }
                 let progress_sender = sender.clone();
                 let response = request.load(move |path| {
-                    _ = progress_sender.send(Task::FetchedProcMacros(
-                        crate::shared_analyzer::SharedProcMacroProgress::Report(path),
-                    ));
+                    _ = progress_sender.send(Task::LoadProcMacros(ProcMacroProgress::Report(path)));
                 });
-                _ = sender.send(Task::FetchedProcMacros(
-                    crate::shared_analyzer::SharedProcMacroProgress::End(response),
-                ));
+                _ = sender.send(Task::LoadProcMacros(ProcMacroProgress::End(response)));
             });
     }
 }

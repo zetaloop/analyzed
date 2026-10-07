@@ -20,10 +20,7 @@ use crate::{
     shared_global_state::PendingGlobalStateSnapshot,
 };
 
-pub(crate) fn clear_native_diagnostics_for_closed_file(
-    state: &mut GlobalState,
-    path: VfsPath,
-) {
+pub(crate) fn clear_native_diagnostics_for_closed_file(state: &mut GlobalState, path: VfsPath) {
     if let Ok(Some(file_id)) = state.shared.vfs_path_to_file_id(&path) {
         state.diagnostics.clear_native_for(file_id);
     }

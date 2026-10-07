@@ -127,19 +127,21 @@ impl GlobalState {
         let flycheck = self.flycheck.clone();
         let minicore = self.minicore.clone();
         let shared = self.shared.clone();
-        let snapshot = std::panic::AssertUnwindSafe(StdArc::new(move |analysis| GlobalStateSnapshot {
-            config: config.clone(),
-            check_fixes: check_fixes.clone(),
-            analysis,
-            mem_docs: mem_docs.clone(),
-            semantic_tokens_cache: semantic_tokens_cache.clone(),
-            vfs: vfs.clone(),
-            workspaces: workspaces.clone(),
-            proc_macros_loaded,
-            flycheck: flycheck.clone(),
-            minicore: minicore.clone(),
-            shared: shared.clone(),
-        }) as StdArc<dyn Fn(ide::Analysis) -> GlobalStateSnapshot + Send + Sync>);
+        let snapshot =
+            std::panic::AssertUnwindSafe(StdArc::new(move |analysis| GlobalStateSnapshot {
+                config: config.clone(),
+                check_fixes: check_fixes.clone(),
+                analysis,
+                mem_docs: mem_docs.clone(),
+                semantic_tokens_cache: semantic_tokens_cache.clone(),
+                vfs: vfs.clone(),
+                workspaces: workspaces.clone(),
+                proc_macros_loaded,
+                flycheck: flycheck.clone(),
+                minicore: minicore.clone(),
+                shared: shared.clone(),
+            })
+                as StdArc<dyn Fn(ide::Analysis) -> GlobalStateSnapshot + Send + Sync>);
         PendingGlobalStateSnapshot {
             analysis,
             task_receiver,

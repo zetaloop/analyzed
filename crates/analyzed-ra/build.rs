@@ -453,7 +453,6 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
     source.select(item("Event"))?.set_visibility("pub(crate)")?;
     for variant in [
         "FetchedWorkspace(FetchWorkspaceResponse)",
-        "FetchedProcMacros(crate::shared_analyzer::SharedProcMacroProgress)",
         "SharedReloadReady(crate::shared_analyzer::SharedAnalyzerOperationToken)",
         "SharedRebuildReady(crate::shared_analyzer::SharedAnalyzerOperationToken)",
         "SharedBuildDataReady(String, crate::shared_analyzer::SharedAnalyzerOperationToken)",
@@ -629,6 +628,18 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
             .add_field(field)?;
     }
     source
+        .select(item("GlobalState::handle_task"))?
+        .set_visibility("pub(crate)")?;
+    source
+        .select(
+            item("GlobalState::handle_task").arm("ProcMacroProgress::End"),
+        )?
+        .extract(
+            "fn finish_proc_macros(&mut self, change: crate::shared_analyzer::SharedProcMacroLoadResponse, cancellation_time: &mut Option<Duration>) -> (Option<Progress>, Option<String>)",
+            &["change", "&mut cancellation_time"],
+        )?;
+    source.select(item("finish_proc_macros"))?.remove()?;
+    source
         .select(
             item("GlobalState::handle_task")
                 .match_expr()
@@ -662,20 +673,25 @@ fn patch_op_queue_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source.describe("ProcMacroProgress::End(change)")?;
+    source
+        .select(item("ProcMacroProgress").variant("End").field("change"))?
+        .set_type("crate::shared_analyzer::SharedProcMacroLoadResponse")?;
+    source.select(item("fetch_proc_macros"))?.remove()?;
+    source.select(item("eq_ignore_underscore"))?.remove()?;
+    source.select(root().import("load_proc_macro"))?.remove()?;
+    source
+        .select(root().import("ProcMacrosBuilder"))?
+        .remove()?;
     for name in [
         "update_configuration",
         "fetch_workspaces",
         "fetch_build_data",
-        "fetch_proc_macros",
         "recreate_crate_graph",
     ] {
         source.select(item(name))?.rename(&format!("_{name}"))?;
     }
-    for name in [
-        "_fetch_workspaces",
-        "_fetch_proc_macros",
-        "_recreate_crate_graph",
-    ] {
+    for name in ["_fetch_workspaces", "_recreate_crate_graph"] {
         source
             .select(item(name))?
             .add_attribute("#[allow(dead_code)]")?;
