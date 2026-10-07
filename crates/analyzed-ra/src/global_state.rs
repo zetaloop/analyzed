@@ -42,22 +42,10 @@ pub(crate) struct SnapshotReplay {
     token: crate::shared_analyzer::SharedAnalyzerSnapshotToken,
 }
 
-struct ActiveSession<'a>(&'a mut GlobalState);
-
-impl ActiveSession<'_> {
-    fn run(
-        &mut self,
-        inbox: crossbeam_channel::Receiver<lsp_server::Message>,
-    ) -> anyhow::Result<()> {
-        self.0.run_loop(inbox)
-    }
-}
-
-impl Drop for ActiveSession<'_> {
+impl Drop for GlobalState {
     fn drop(&mut self) {
-        self.0.shared.retire();
-        self.0
-            .shared
+        self.shared.retire();
+        self.shared
             .cancel_operations("shared analyzer session exited");
     }
 }
@@ -78,13 +66,6 @@ impl SnapshotReplay {
 }
 
 impl GlobalState {
-    pub(crate) fn run(
-        mut self,
-        inbox: crossbeam_channel::Receiver<lsp_server::Message>,
-    ) -> anyhow::Result<()> {
-        ActiveSession(&mut self).run(inbox)
-    }
-
     pub(crate) fn new(
         sender: crossbeam_channel::Sender<lsp_server::Message>,
         config: crate::config::Config,

@@ -275,6 +275,9 @@ fn patch_diagnostics_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(root().implementation("GlobalState").implementing("Drop"))?
+        .remove()?;
     for field in [
         "pub(crate) shared: crate::shared_analyzer::SharedAnalyzerRuntime",
         "pub(crate) reload_id: Option<u64>",
@@ -445,11 +448,6 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
     source
         .select(item("_main_loop"))?
         .set_visibility("pub(crate)")?;
-    source.select(item("GlobalState::run"))?.extract("pub(crate) fn run_loop(&mut self, inbox: Receiver<lsp_server::Message>) -> anyhow::Result<()>", &["inbox"])?;
-    source.select(item("GlobalState::run"))?.rename("_run")?;
-    source
-        .select(item("GlobalState::_run"))?
-        .add_attribute("#[allow(dead_code)]")?;
     source.select(item("Event"))?.set_visibility("pub(crate)")?;
     for variant in [
         "FetchedWorkspace(FetchWorkspaceResponse)",
