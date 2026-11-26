@@ -555,20 +555,13 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
         .select(callback)?
         .wrap("crate::main_loop::session::discover_tests(snapshot, subscriptions.clone(), _)")?;
 
-    let task = item("GlobalState::prime_caches")
-        .call("spawn_with_sender")
-        .argument(&spawn_with_sender);
+    let prime = item("GlobalState::prime_caches");
     source
-        .select(task.clone().call("snapshot"))?
-        .redirect("pending_snapshot")?;
-    let callback = task.child(root().closure());
+        .select(prime.clone().call("AssertUnwindSafe"))?
+        .set_value("AssertUnwindSafe(self.shared.pending_analysis())")?;
     source
-        .select(callback.clone())?
-        .at(root().parameter("sender").before())
-        .add_parameter("analysis: _")?;
-    source
-        .select(callback)?
-        .wrap("crate::main_loop::session::prime_caches(analysis, _)")?;
+        .select(prime.call("parallel_prime_caches"))?
+        .wrap("crate::main_loop::session::prime_caches(&analysis, |analysis| _)")?;
 
     for (variant, template, parameter) in [
         (
