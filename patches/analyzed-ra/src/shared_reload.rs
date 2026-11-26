@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{mem, time::Duration};
 
 use hir::ChangeWithProcMacros;
 use ide_db::base_db::ProcMacroPaths;
@@ -162,7 +162,10 @@ impl GlobalState {
             (Ok((old, _)), Ok((new, _))) => old.shared_world != new.shared_world,
             _ => true,
         };
-        self._update_configuration(config);
+        let _p = tracing::info_span!("GlobalState::update_configuration").entered();
+        let old_config = mem::replace(&mut self.config, Arc::new(config));
+        self.update_project_configuration(&old_config);
+        self.update_cargo_configuration(&old_config);
 
         if world_changed && !self.fetch_workspaces_queue.op_requested() {
             let req = FetchWorkspaceRequest {
@@ -621,16 +624,7 @@ impl GlobalState {
         cause: String,
         initial_build: bool,
     ) -> Option<Duration> {
-        self.detached_files = self
-            .workspaces
-            .iter()
-            .filter_map(|ws| match &ws.kind {
-                project_model::ProjectWorkspaceKind::DetachedFile { file, .. } => {
-                    Some(file.clone())
-                }
-                _ => None,
-            })
-            .collect();
+        self.detached_files = self.collect_detached_files();
         self.incomplete_crate_graph = false;
         let cancellation_time = self.finish_loading_crate_graph();
         if !initial_build

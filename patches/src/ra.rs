@@ -249,6 +249,36 @@ fn patch_diagnostics_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    for import in [
+        "std::ops::Not",
+        "AssertUnwindSafe",
+        "AnalysisHost",
+        "Cancellable",
+        "SourceDatabase",
+        "all_crates",
+        "Revision",
+        "RwLockUpgradableReadGuard",
+        "RwLockWriteGuard",
+        "MappedRwLockReadGuard",
+        "RwLockReadGuard",
+        "thread",
+        "Level",
+        "span",
+        "trace",
+        "ChangeKind",
+        "Vfs",
+        "VfsPath",
+        "AnchoredPathBuf",
+        "LineIndex",
+        "url_from_abs_path",
+        "ConfigChange",
+        "RatomlFileKind",
+        "priming_scope",
+        "reload",
+        "Itertools",
+    ] {
+        source.select(root().import(import))?.remove()?;
+    }
     source
         .select(root().implementation("GlobalState").implementing("Drop"))?
         .remove()?;
@@ -281,17 +311,8 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
             .set_visibility("pub(crate)")?;
     }
     source
-        .select(item("GlobalState").field("last_gc_revision"))?
-        .add_attribute("#[allow(dead_code)]")?;
-    source
         .select(item("GlobalState::new"))?
-        .rename("new_with_shared")?;
-    source
-        .select(item("GlobalState::new_with_shared"))?
         .add_parameter("shared: crate::shared_analyzer::SharedAnalyzerRuntime")?;
-    source
-        .select(item("GlobalState::new_with_shared"))?
-        .add_parameter("workspaces: Vec<ProjectWorkspace>")?;
     for (declaration, initializer) in [
         (
             "shared: crate::shared_analyzer::SharedAnalyzerRuntime",
@@ -347,16 +368,49 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
             .select(item("GlobalState"))?
             .add_field(&format!("pub(crate) {declaration}"))?;
         source
-            .select(item("GlobalState::new_with_shared").record("GlobalState"))?
+            .select(item("GlobalState::new").record("GlobalState"))?
             .add_field(initializer)?;
     }
+    for field in ["analysis_host", "last_gc_revision", "cancellation_pool"] {
+        source.select(item("GlobalState").field(field))?.remove()?;
+        source
+            .select(item("GlobalState::new").record("GlobalState").field(field))?
+            .remove()?;
+    }
+    source
+        .select(item("GlobalState::new").body().region(
+            root().start(),
+            root().binding("cancellation_pool").before(),
+        ))?
+        .outputs(["loader", "task_pool", "fmt_pool"])
+        .extract(
+            "pub(crate) fn spawn_threads(config: &Config) -> (Handle<Box<dyn vfs::loader::Handle>, Receiver<vfs::loader::Message>>, Handle<TaskPool<Task>, Receiver<Task>>, Handle<TaskPool<Task>, Receiver<Task>>)",
+            &["&config"],
+        )?;
     source
         .select(
-            item("GlobalState::new_with_shared")
-                .record("GlobalState")
-                .field("workspaces"),
+            item("GlobalState::new")
+                .body()
+                .region(
+                    root().binding("deferred_task_queue").before(),
+                    root().binding("deferred_task_queue").after(),
+                )
+                .region(
+                    root().binding("sender").before(),
+                    root().record("DeferredTaskQueue").after(),
+                ),
         )?
-        .set_value("Arc::new(workspaces)")?;
+        .extract("pub(crate) fn task_queue() -> DeferredTaskQueue", &[])?;
+    source
+        .select(item("GlobalState::new").body().region(
+            root().binding("this").before(),
+            root().end(),
+        ))?
+        .extract(
+            "pub(crate) fn initialize(sender: Sender<lsp_server::Message>, config: Config, shared: crate::shared_analyzer::SharedAnalyzerRuntime, loader: Handle<Box<dyn vfs::loader::Handle>, Receiver<vfs::loader::Message>>, task_pool: Handle<TaskPool<Task>, Receiver<Task>>, fmt_pool: Handle<TaskPool<Task>, Receiver<Task>>, deferred_task_queue: DeferredTaskQueue, (flycheck_sender, flycheck_receiver): (Sender<FlycheckMessage>, Receiver<FlycheckMessage>), (test_run_sender, test_run_receiver): (Sender<CargoTestMessage>, Receiver<CargoTestMessage>), (discover_sender, discover_receiver): (Sender<discover::DiscoverProjectMessage>, Receiver<discover::DiscoverProjectMessage>)) -> GlobalState",
+            &["sender", "config", "shared", "loader", "task_pool", "fmt_pool", "deferred_task_queue", "(flycheck_sender, flycheck_receiver)", "(test_run_sender, test_run_receiver)", "(discover_sender, discover_receiver)"],
+        )?;
+    source.select(item("GlobalState::new"))?.remove()?;
     source
         .select(
             item("GlobalState::snapshot")
@@ -367,13 +421,7 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
     source
         .select(item("GlobalState::snapshot").record("GlobalStateSnapshot"))?
         .add_field("shared: self.shared.clone()")?;
-    source
-        .select(item("GlobalStateSnapshot::target_spec_for_file"))?
-        .rename("_target_spec_for_file")?;
-    source
-        .select(item("GlobalStateSnapshot::_target_spec_for_file"))?
-        .add_attribute("#[allow(dead_code)]")?;
-    source.select(item("GlobalStateSnapshot::_target_spec_for_file").region(root().for_loop().before(), root().end()))?
+    source.select(item("GlobalStateSnapshot::target_spec_for_file").region(root().for_loop().before(), root().end()))?
         .extract("pub(crate) fn target_spec_from_workspaces(&self, path: &paths::AbsPath, crate_id: Crate) -> Option<TargetSpec>", &["path", "crate_id"])?;
     source
         .select(item("GlobalState::compute_priming_scope").body().region(
@@ -382,24 +430,29 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
         ))?
         .outputs(["seed"])
         .extract("pub(crate) fn priming_seeds(&self, root_to_crate: &FxHashMap<AbsPathBuf, Vec<Crate>>) -> FxHashSet<Crate>", &["&root_to_crate"])?;
-    for (owner, name) in [
-        ("GlobalState", "compute_priming_scope"),
-        ("GlobalState", "process_changes"),
-        ("GlobalStateSnapshot", "url_to_file_id"),
-        ("GlobalStateSnapshot", "file_id_to_url"),
-        ("GlobalStateSnapshot", "vfs_path_to_file_id"),
-        ("GlobalStateSnapshot", "file_line_index"),
-        ("GlobalStateSnapshot", "file_version"),
-        ("GlobalStateSnapshot", "anchored_path"),
-        ("GlobalStateSnapshot", "file_id_to_file_path"),
-        ("GlobalStateSnapshot", "file_exists"),
+    for name in [
+        "vfs_read",
+        "target_spec_for_file",
+        "url_to_file_id",
+        "file_id_to_url",
+        "vfs_path_to_file_id",
+        "file_line_index",
+        "file_version",
+        "anchored_path",
+        "file_id_to_file_path",
+        "file_exists",
     ] {
         source
-            .select(item(&format!("{owner}::{name}")))?
-            .rename(&format!("_{name}"))?;
+            .select(item(&format!("GlobalStateSnapshot::{name}")))?
+            .remove()?;
+    }
+    for name in ["compute_priming_scope", "process_changes"] {
         source
-            .select(item(&format!("{owner}::_{name}")))?
-            .add_attribute("#[allow(dead_code)]")?;
+            .select(item(&format!("GlobalState::{name}")))?
+            .remove()?;
+    }
+    for name in ["file_id_to_url", "url_to_file_id", "vfs_path_to_file_id"] {
+        source.select(item(name))?.remove()?;
     }
     source
         .select(item("enqueue_workspace_fetch"))?
@@ -408,7 +461,12 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
 }
 
 fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<dyn Error>> {
-    for import in ["file_id_to_url", "url_to_file_id"] {
+    for import in [
+        "SourceDatabase",
+        "Connection",
+        "file_id_to_url",
+        "url_to_file_id",
+    ] {
         source.select(root().import(import))?.remove()?;
     }
     let spawn = pool.declaration(
@@ -424,13 +482,7 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
             .parameter("task"),
     )?;
     source.select(root())?.add_use("pub use crate::shared_analyzer::run_shared_rust_analyzer_lsp_session_with_config as main_loop;")?;
-    source.select(item("main_loop"))?.rename("_main_loop")?;
-    source
-        .select(item("_main_loop"))?
-        .add_attribute("#[allow(dead_code)]")?;
-    source
-        .select(item("_main_loop"))?
-        .set_visibility("pub(crate)")?;
+    source.select(item("main_loop"))?.remove()?;
     source.select(item("Event"))?.set_visibility("pub(crate)")?;
     for variant in [
         "FetchedWorkspace(FetchWorkspaceResponse)",
@@ -537,22 +589,38 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
         source.select(callback)?.wrap(template)?;
     }
 
-    for (scope, replacement) in [
-        (
-            item("GlobalState::_handle_event").arm("PrimeCachesProgress::End"),
-            "self.mark_prime_caches_gc()",
-        ),
-        (
+    source
+        .select(
             item("GlobalState::_handle_event")
-                .if_expr()
-                .has(root().condition().references("self.last_gc_revision")),
-            "self.mark_idle_gc()",
-        ),
-    ] {
-        source
-            .select(scope.call("trigger_garbage_collection"))?
-            .set_value(replacement)?;
-    }
+                .arm("PrimeCachesProgress::End")
+                .call("trigger_garbage_collection"),
+        )?
+        .set_value("self.mark_prime_caches_gc()")?;
+    source
+        .select(item("GlobalState::_handle_event").body().region(
+            root().binding("gc_elapsed").before(),
+            root().if_expr().has(root().condition().call("is_quiescent")).after(),
+        ))?
+        .outputs(["gc_elapsed"])
+        .extract(
+            "fn update_quiescent(&mut self, was_quiescent: bool, state_changed: bool, memdocs_added_or_removed: bool) -> Option<Duration>",
+            &["was_quiescent", "state_changed", "memdocs_added_or_removed"],
+        )?;
+    source
+        .select(
+            item("GlobalState::update_quiescent").region(
+                root().binding("current_revision").before(),
+                root()
+                    .if_expr()
+                    .has(root().condition().references("self.last_gc_revision"))
+                    .after(),
+            ),
+        )?
+        .extract("fn mark_idle_gc(&mut self)", &[])?;
+    source.select(item("mark_idle_gc"))?.remove()?;
+    source
+        .select(item("GlobalState::update_quiescent").binding("gc_elapsed"))?
+        .set_binding("gc_elapsed")?;
     source
         .select(
             item("GlobalState::_handle_event")
@@ -632,7 +700,9 @@ fn patch_op_queue_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
-    source.select(root().import("ProcMacroClient"))?.remove()?;
+    for import in ["mem", "ChangeWithProcMacros", "ProcMacroClient"] {
+        source.select(root().import(import))?.remove()?;
+    }
     source.describe("ProcMacroProgress::End(change)")?;
     source
         .select(item("ProcMacroProgress").variant("End").field("change"))?
@@ -643,19 +713,55 @@ fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     source
         .select(root().import("ProcMacrosBuilder"))?
         .remove()?;
-    for name in [
-        "update_configuration",
-        "fetch_workspaces",
-        "fetch_build_data",
-        "recreate_crate_graph",
-    ] {
+    source
+        .select(
+            item("GlobalState::update_configuration")
+                .if_expr()
+                .has(root().condition().call("linked_or_discovered_projects")),
+        )?
+        .extract(
+            "pub(crate) fn update_project_configuration(&mut self, old_config: &Config)",
+            &["&old_config"],
+        )?;
+    source
+        .select(
+            item("GlobalState::update_configuration").body().region(
+                root()
+                    .if_expr()
+                    .has(root().condition().call("cargo"))
+                    .before(),
+                root().end(),
+            ),
+        )?
+        .extract(
+            "pub(crate) fn update_cargo_configuration(&mut self, old_config: &Config)",
+            &["&old_config"],
+        )?;
+    source
+        .select(item("GlobalState::update_configuration"))?
+        .remove()?;
+    source
+        .select(
+            item("GlobalState::recreate_crate_graph")
+                .call("collect")
+                .has(arm("ProjectWorkspaceKind::DetachedFile")),
+        )?
+        .extract(
+            "pub(crate) fn collect_detached_files(&self) -> rustc_hash::FxHashSet<ManifestPath>",
+            &[],
+        )?;
+    source
+        .select(item("GlobalState::recreate_crate_graph"))?
+        .remove()?;
+    source
+        .select(root().import("ProcMacroLoadingError"))?
+        .remove()?;
+    for name in ["fetch_workspaces", "fetch_build_data"] {
         source.select(item(name))?.rename(&format!("_{name}"))?;
     }
-    for name in ["_fetch_workspaces", "_recreate_crate_graph"] {
-        source
-            .select(item(name))?
-            .add_attribute("#[allow(dead_code)]")?;
-    }
+    source
+        .select(item("_fetch_workspaces"))?
+        .add_attribute("#[allow(dead_code)]")?;
     source
         .select(item("reload_flycheck"))?
         .set_visibility("pub(crate)")?;
@@ -716,6 +822,9 @@ fn patch_request_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_flycheck_to_proto_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(item("tests::check_with_config").call("GlobalState::new"))?
+        .wrap("_.unwrap()")?;
     source.select(item("location"))?.rename("_location")?;
     source
         .select(root())?

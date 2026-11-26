@@ -69,16 +69,34 @@ impl GlobalState {
     pub(crate) fn new(
         sender: crossbeam_channel::Sender<lsp_server::Message>,
         config: crate::config::Config,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
         let (key, shared_config) =
-            crate::shared_analyzer::shared_analyzer_context_from_config(&config)
-                .expect("global state config must describe a shared analyzer context");
-        let session = crate::shared_analyzer::shared_analyzer_registry()
-            .register(key, shared_config, None, false, false, None, &|_| {})
-            .expect("shared analyzer context must resolve");
-        let state = Self::new_with_shared(sender, config, session.runtime(), Vec::new());
+            crate::shared_analyzer::shared_analyzer_context_from_config(&config)?;
+        let session = crate::shared_analyzer::shared_analyzer_registry().register(
+            key,
+            shared_config,
+            None,
+            false,
+            false,
+            None,
+            &|_| {},
+        )?;
+        let (loader, task_pool, fmt_pool) = Self::spawn_threads(&config);
+        let deferred_task_queue = Self::task_queue();
+        let state = Self::initialize(
+            sender,
+            config,
+            session.runtime(),
+            loader,
+            task_pool,
+            fmt_pool,
+            deferred_task_queue,
+            crossbeam_channel::unbounded(),
+            crossbeam_channel::unbounded(),
+            crossbeam_channel::unbounded(),
+        );
         state.listen_workspace_updates();
-        state
+        Ok(state)
     }
 
     pub(crate) fn process_changes(&mut self) -> (bool, Option<Duration>) {

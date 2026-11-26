@@ -6,42 +6,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::Sender;
 use ide::FileId;
 use ide_db::{FxHashMap, base_db::SourceRootId};
-use lsp_server::{Connection, Message};
+use lsp_server::Connection;
 use lsp_types::Uri;
 use triomphe::Arc;
 use vfs::{ChangeKind, VfsPath};
 
 use crate::{
     config::{Config, ConfigChange},
-    global_state::FetchWorkspaceRequest,
+    global_state::{FetchWorkspaceRequest, GlobalState},
     line_index::LineEndings,
-    shared_analyzer::{SharedAnalyzerRuntime, SharedBaseFileChange},
+    shared_analyzer::SharedBaseFileChange,
 };
-
-pub(crate) struct Session {
-    state: crate::global_state::GlobalState,
-}
-
-impl Session {
-    pub(crate) fn new(
-        sender: Sender<Message>,
-        config: crate::config::Config,
-        shared: SharedAnalyzerRuntime,
-        workspaces: Vec<project_model::ProjectWorkspace>,
-    ) -> Self {
-        let state =
-            crate::global_state::GlobalState::new_with_shared(sender, config, shared, workspaces);
-        state.listen_workspace_updates();
-        Self { state }
-    }
-
-    pub(crate) fn run_shared(self, receiver: Receiver<Message>) -> anyhow::Result<()> {
-        self.state.run(receiver)
-    }
-}
 
 pub(crate) fn run_shared_lsp_session(connection: Connection) -> anyhow::Result<()> {
     crate::session::run_session(connection, crate::session::IoThreads::External, None)
@@ -59,21 +37,7 @@ pub(crate) fn run_shared_lsp_session_with_config(
     }
 
     initialize_rayon();
-    let (key, shared_config) =
-        crate::shared_analyzer::shared_analyzer_context_from_config(&config)?;
-    let session = crate::shared_analyzer::shared_analyzer_registry().register(
-        key,
-        shared_config,
-        None,
-        false,
-        false,
-        None,
-        &|_| {},
-    )?;
-    let shared = session.runtime();
-    let workspaces = Vec::new();
-    let Connection { sender, receiver } = connection;
-    Session::new(sender, config, shared, workspaces).run_shared(receiver)
+    GlobalState::new(connection.sender, config)?.run(connection.receiver)
 }
 
 impl crate::global_state::GlobalState {
