@@ -12,7 +12,7 @@ use triomphe::Arc;
 use vfs::VfsPath;
 
 use crate::{
-    flycheck::{FlycheckHandle, InvocationStrategy, PackageSpecifier, Target},
+    flycheck::{FlycheckHandle, PackageSpecifier, Target},
     global_state::{GlobalState, GlobalStateSnapshot},
     line_index::LineEndings,
     lsp::from_proto,
@@ -52,36 +52,11 @@ pub(crate) fn handle_did_save_text_document(
 
 pub(crate) fn run_flycheck(state: &mut GlobalState, vfs_path: VfsPath) -> bool {
     let _p = tracing::info_span!("run_flycheck").entered();
-
-    let base_file_id = state.shared.base_vfs_path_to_file_id(&vfs_path);
-    let file_id = state.shared.vfs_path_to_file_id(&vfs_path);
-    if let (Ok(Some(_)), Ok(Some(file_id))) = (base_file_id, file_id) {
+    let base = state.shared.base_vfs_path_to_file_id(&vfs_path);
+    let visible = state.shared.vfs_path_to_file_id(&vfs_path);
+    if let (Ok(Some(_)), Ok(Some(file_id))) = (base, visible) {
         let world = state.pending_snapshot();
-        let invocation_strategy = state.config.flycheck(None).invocation_strategy();
-        let may_flycheck_workspace = state.config.flycheck_workspace(None);
-        let task: Box<dyn FnOnce() -> ide::Cancellable<()> + Send + UnwindSafe> =
-            match invocation_strategy {
-                InvocationStrategy::Once => {
-                    crate::handlers::notification::run_flycheck_once(world, vfs_path.clone())
-                }
-                InvocationStrategy::PerWorkspace => {
-                    crate::handlers::notification::run_flycheck_per_workspace(
-                        world,
-                        file_id,
-                        vfs_path.clone(),
-                        may_flycheck_workspace,
-                    )
-                }
-            };
-
-        state
-            .task_pool
-            .handle
-            .spawn_with_sender(stdx::thread::ThreadIntent::Worker, move |_| {
-                if let Err(e) = std::panic::catch_unwind(task) {
-                    tracing::error!("flycheck task panicked: {e:?}")
-                }
-            });
+        crate::handlers::notification::spawn_flycheck(state, world, vfs_path, file_id);
         true
     } else {
         false

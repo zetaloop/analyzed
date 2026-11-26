@@ -733,58 +733,43 @@ fn patch_notification_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
                 .if_expr()
                 .has(root().condition().references("state.vfs")),
         )?
-        .extract(
-            "fn clear_native_diagnostics_for_closed_file(state: &mut GlobalState, path: VfsPath)",
-            &["state", "path.clone()"],
-        )?;
+        .set_value("crate::shared_notification::clear_native_diagnostics_for_closed_file(state, path.clone())")?;
+    let flycheck = item("run_flycheck");
+    let file = flycheck
+        .clone()
+        .if_expr()
+        .has(root().condition().pattern("FileExcluded::No"));
+    let scheduling = source
+        .select(file.region(
+            root().binding("invocation_strategy").before(),
+            root().call("spawn_with_sender").after(),
+        ))?
+        .text();
     source
-        .select(item("clear_native_diagnostics_for_closed_file"))?
-        .rename("_clear_native_diagnostics_for_closed_file")?;
-    source
-        .select(item("_clear_native_diagnostics_for_closed_file"))?
-        .add_attribute("#[allow(dead_code)]")?;
-    source.select(root())?.add_use(
-        "pub(crate) use crate::shared_notification::clear_native_diagnostics_for_closed_file;",
-    )?;
-    source
-        .select(
-            item("run_flycheck")
-                .if_expr()
-                .has(root().condition().pattern("FileExcluded::No"))
-                .call("snapshot"),
-        )?
-        .redirect("pending_snapshot")?;
-    source.select(item("run_flycheck").arm("InvocationStrategy::Once"))?
-        .extract("pub(crate) fn run_flycheck_once(world: crate::shared_global_state::PendingGlobalStateSnapshot, vfs_path: vfs::VfsPath) -> Box<dyn FnOnce() -> ide::Cancellable<()> + Send + UnwindSafe>", &["world", "vfs_path.clone()"])?;
-    let callback = item("run_flycheck_once")
-        .call("Box::new")
-        .child(root().closure());
-    source.select(callback.clone())?.add_parameter("world: _")?;
-    source
-        .select(callback)?
-        .delegate("crate::shared_notification::activate_flycheck", &["world"])?;
-    source.select(item("run_flycheck").arm("InvocationStrategy::PerWorkspace"))?
-        .extract("pub(crate) fn run_flycheck_per_workspace(world: crate::shared_global_state::PendingGlobalStateSnapshot, file_id: ide::FileId, vfs_path: vfs::VfsPath, may_flycheck_workspace: bool) -> Box<dyn FnOnce() -> ide::Cancellable<()> + Send + UnwindSafe>", &["world", "file_id", "vfs_path.clone()", "may_flycheck_workspace"])?;
-    let callback = item("run_flycheck_per_workspace")
-        .call("Box::new")
-        .child(root().closure());
-    source.select(callback.clone())?.add_parameter("world: _")?;
-    source.select(callback)?.delegate(
-        "crate::shared_notification::select_flycheck_per_workspace",
-        &["world"],
-    )?;
-    source
-        .select(item("run_flycheck"))?
-        .set_visibility("pub(crate)")?;
-    source
-        .select(item("run_flycheck"))?
-        .rename("_run_flycheck")?;
-    source
-        .select(item("_run_flycheck"))?
-        .add_attribute("#[allow(dead_code)]")?;
+        .select(flycheck.clone().body())?
+        .set_value(&format!("{{{scheduling}}}"))?;
+    source.select(flycheck)?.set_signature("pub(crate) fn spawn_flycheck(state: &mut GlobalState, world: crate::shared_global_state::PendingGlobalStateSnapshot, vfs_path: VfsPath, file_id: ide::FileId)")?;
+    let spawn = item("spawn_flycheck");
+    for (variant, helper) in [
+        ("InvocationStrategy::Once", "activate_flycheck"),
+        (
+            "InvocationStrategy::PerWorkspace",
+            "select_flycheck_per_workspace",
+        ),
+    ] {
+        let callback = spawn
+            .clone()
+            .arm(variant)
+            .call("Box::new")
+            .child(root().closure());
+        source.select(callback.clone())?.add_parameter("world: _")?;
+        source
+            .select(callback)?
+            .wrap(&format!("crate::shared_notification::{helper}(world, _)"))?;
+    }
     source
         .select(root())?
-        .add_use("pub(crate) use crate::shared_notification::run_flycheck;")?;
+        .add_use("use crate::shared_notification::run_flycheck;")?;
     source
         .select(item("handle_did_save_text_document"))?
         .rename("_handle_did_save_text_document")?;
