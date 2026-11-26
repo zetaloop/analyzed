@@ -1986,16 +1986,13 @@ impl SharedAnalyzerRuntime {
         &self,
         state: &crate::global_state::GlobalState,
     ) -> triomphe::Arc<[ide::Crate]> {
-        self.session
+        let world = self
+            .session
             .world
             .lock()
-            .expect("shared world mutex poisoned")
-            .priming_scope(
-                self.session_id(),
-                &self.session.workspace_indexes,
-                &self.session.excluded_paths,
-                state,
-            )
+            .expect("shared world mutex poisoned");
+        let roots = self.visible_crate_roots(&world);
+        world.priming_scope(self.session_id(), self.workspace_indexes(), &roots, state)
     }
 
     fn new(
@@ -2829,7 +2826,15 @@ impl SharedAnalyzerRuntime {
             .world
             .lock()
             .expect("shared world mutex poisoned");
-        let generation = snapshot.base_generation;
+        let visible_files = self.visible_crate_roots(&world);
+        (
+            world.host.analysis_with_visible_files(visible_files),
+            snapshot,
+        )
+    }
+
+    fn visible_crate_roots(&self, world: &SharedWorld) -> Arc<rustc_hash::FxHashSet<FileId>> {
+        let generation = self.session.input_generation.load(Ordering::SeqCst);
         let mut cache = self
             .session
             .analysis_cache
@@ -2841,15 +2846,10 @@ impl SharedAnalyzerRuntime {
                 self.workspace_indexes(),
                 &self.session.excluded_paths,
             ));
-            self.refresh_session_cache(&world);
+            self.refresh_session_cache(world);
             cache.generation = Some(generation);
         }
-        let visible_files = Arc::clone(&cache.visible_files);
-        drop(cache);
-        (
-            world.host.analysis_with_visible_files(visible_files),
-            snapshot,
-        )
+        Arc::clone(&cache.visible_files)
     }
 
     pub(crate) fn analysis(&self) -> Analysis {
@@ -4792,12 +4792,10 @@ impl SharedWorld {
         &self,
         session_id: u64,
         workspaces: &[usize],
-        excluded_paths: &[String],
+        visible_roots: &rustc_hash::FxHashSet<FileId>,
         state: &crate::global_state::GlobalState,
     ) -> triomphe::Arc<[ide::Crate]> {
         let db = self.host.raw_database();
-        let visible_roots =
-            self.session_visible_crate_roots(session_id, workspaces, excluded_paths);
         let mappings = self.session_file_mappings(session_id, workspaces);
         let root_to_crates: FxHashMap<AbsPathBuf, Vec<ide::Crate>> = {
             let mut root_to_crates: FxHashMap<AbsPathBuf, Vec<ide::Crate>> = FxHashMap::default();
