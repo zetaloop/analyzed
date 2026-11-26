@@ -9,36 +9,16 @@ use std::{
 use crossbeam_channel::Sender;
 use ide::FileId;
 use ide_db::{FxHashMap, base_db::SourceRootId};
-use lsp_server::Connection;
 use lsp_types::Uri;
 use triomphe::Arc;
 use vfs::{ChangeKind, VfsPath};
 
 use crate::{
     config::{Config, ConfigChange},
-    global_state::{FetchWorkspaceRequest, GlobalState},
+    global_state::FetchWorkspaceRequest,
     line_index::LineEndings,
     shared_analyzer::SharedBaseFileChange,
 };
-
-pub(crate) fn run_shared_lsp_session(connection: Connection) -> anyhow::Result<()> {
-    crate::session::run_session(connection, crate::session::IoThreads::External, None)
-}
-
-pub(crate) fn run_shared_lsp_session_with_config(
-    mut config: Config,
-    connection: Connection,
-) -> anyhow::Result<()> {
-    if config.discover_workspace_config().is_none()
-        && !config.has_linked_projects()
-        && config.detached_files().is_empty()
-    {
-        config.rediscover_workspaces();
-    }
-
-    initialize_rayon();
-    GlobalState::new(connection.sender, config)?.run(connection.receiver)
-}
 
 impl crate::global_state::GlobalState {
     pub(crate) fn process_shared_changes(&mut self) -> (bool, Option<Duration>) {
@@ -709,7 +689,7 @@ fn diagnostic_key(diagnostic: &lsp_types::Diagnostic) -> (lsp_types::Range, Opti
     (diagnostic.range, code)
 }
 
-fn initialize_rayon() {
+pub(super) fn initialize_rayon() {
     static RAYON: Once = Once::new();
 
     RAYON.call_once(|| {

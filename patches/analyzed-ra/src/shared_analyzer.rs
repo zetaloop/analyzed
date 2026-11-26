@@ -37,14 +37,15 @@ pub static RUST_ANALYZER_VERSION: LazyLock<String> =
 pub fn run_shared_rust_analyzer_lsp_session(
     connection: lsp_server::Connection,
 ) -> anyhow::Result<()> {
-    crate::main_loop::session::run_shared_lsp_session(connection)
+    crate::session::run_session(connection, crate::session::IoThreads::External, None)
 }
 
 pub fn run_shared_rust_analyzer_lsp_session_with_config(
-    config: crate::config::Config,
+    mut config: crate::config::Config,
     connection: lsp_server::Connection,
 ) -> anyhow::Result<()> {
-    crate::main_loop::session::run_shared_lsp_session_with_config(config, connection)
+    crate::session::discover_workspaces(&mut config);
+    crate::session::main_loop(config, connection)
 }
 
 pub fn shared_analyzer_registry() -> Arc<SharedAnalyzerRegistry> {
