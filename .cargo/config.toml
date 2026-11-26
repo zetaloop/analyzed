@@ -1,4 +1,5 @@
 [alias]
+patches = "run --manifest-path patches/Cargo.toml --locked"
 xtask = "run --package xtask --bin xtask --"
 dist = "run --package xtask --bin xtask -- dist"
 
