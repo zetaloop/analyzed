@@ -399,8 +399,7 @@ impl SharedAnalyzerRegistry {
         continuation: Option<SharedAnalyzerOperationToken>,
         progress: &(dyn Fn(String) + Sync),
     ) -> anyhow::Result<SharedAnalyzerSession> {
-        let world = self.world(&key.shared_world)?;
-        self.retain_world(&key.shared_world)?;
+        let world = self.retain_world(&key.shared_world)?;
 
         let reload = reload || reload_path.is_some() || continuation.is_some();
         let result = (|| {
@@ -885,17 +884,6 @@ impl SharedAnalyzerRegistry {
         }
     }
 
-    fn retain_world(&self, key: &SharedAnalyzerWorldKey) -> anyhow::Result<()> {
-        let mut state = self.state()?;
-        state
-            .worlds
-            .get_mut(key)
-            .expect("shared world was registered")
-            .client_sessions += 1;
-
-        Ok(())
-    }
-
     fn release_world(&self, key: &SharedAnalyzerWorldKey) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -903,7 +891,10 @@ impl SharedAnalyzerRegistry {
         release_world_state(&mut state, key);
     }
 
-    fn world(&self, key: &SharedAnalyzerWorldKey) -> anyhow::Result<Arc<Mutex<SharedWorld>>> {
+    fn retain_world(
+        &self,
+        key: &SharedAnalyzerWorldKey,
+    ) -> anyhow::Result<Arc<Mutex<SharedWorld>>> {
         let mut state = self.state()?;
         let entry = match state.worlds.entry(key.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -916,6 +907,7 @@ impl SharedAnalyzerRegistry {
             }
         };
 
+        entry.client_sessions += 1;
         Ok(Arc::clone(&entry.world))
     }
 
