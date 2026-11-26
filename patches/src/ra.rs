@@ -408,11 +408,17 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
 }
 
 fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<dyn Error>> {
-    let spawn = pool.declaration(root().implementation("TaskPool<T>").item("spawn"))?;
+    let spawn = pool.declaration(
+        root()
+            .implementation("TaskPool<T>")
+            .item("spawn")
+            .parameter("task"),
+    )?;
     let spawn_with_sender = pool.declaration(
         root()
             .implementation("TaskPool<T>")
-            .item("spawn_with_sender"),
+            .item("spawn_with_sender")
+            .parameter("task"),
     )?;
     source.select(root())?.add_use("pub use crate::shared_analyzer::run_shared_rust_analyzer_lsp_session_with_config as main_loop;")?;
     source.select(item("main_loop"))?.rename("_main_loop")?;
@@ -438,26 +444,31 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
     source
         .select(item("DiscoverProjectParam").variant("Buildfile"))?
         .add_attribute("#[allow(dead_code)]")?;
-    for name in ["handle_event", "update_diagnostics", "update_tests"] {
-        source.select(item(name))?.rename(&format!("_{name}"))?;
-    }
-    source.select(item("GlobalState::_update_diagnostics").body().region(root().child(root().binding("subscriptions")).after(), root().end()))?
-        .extract("fn spawn_native_diagnostics(&mut self, generation: DiagnosticsGeneration, subscriptions: std::sync::Arc<[FileId]>)", &["generation", "subscriptions"])?;
     source
-        .select(item("GlobalState::_update_diagnostics"))?
-        .add_attribute("#[allow(dead_code)]")?;
-    source
-        .select(item("GlobalState::_update_tests").body().region(
-            root().child(root().binding("subscriptions")).after(),
-            root().end(),
-        ))?
-        .extract(
+        .select(item("GlobalState::handle_event"))?
+        .rename("_handle_event")?;
+    for (name, signature) in [
+        (
+            "GlobalState::update_diagnostics",
+            "fn spawn_native_diagnostics(&mut self, generation: DiagnosticsGeneration, subscriptions: std::sync::Arc<[FileId]>)",
+        ),
+        (
+            "GlobalState::update_tests",
             "fn spawn_discover_tests(&mut self, subscriptions: Vec<FileId>)",
-            &["subscriptions"],
-        )?;
-    source
-        .select(item("GlobalState::_update_tests"))?
-        .add_attribute("#[allow(dead_code)]")?;
+        ),
+    ] {
+        let body = item(name).body();
+        let scheduling = source
+            .select(body.clone().region(
+                root().child(root().binding("subscriptions")).after(),
+                root().end(),
+            ))?
+            .text();
+        source
+            .select(body)?
+            .set_value(&format!("{{{scheduling}}}"))?;
+        source.select(item(name))?.set_signature(signature)?;
+    }
     source
         .select(
             item("GlobalState::spawn_native_diagnostics")
@@ -468,8 +479,7 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
 
     let task = item("GlobalState::spawn_discover_tests")
         .call("spawn")
-        .declared_by(&spawn)
-        .argument("task");
+        .argument(&spawn);
     source
         .select(task.clone().call("snapshot"))?
         .redirect("pending_snapshot")?;
@@ -477,15 +487,13 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
     source
         .select(callback.clone())?
         .add_parameter("snapshot: _")?;
-    source.select(callback)?.delegate(
-        "crate::main_loop::session::discover_tests",
-        &["snapshot", "subscriptions.clone()"],
-    )?;
+    source
+        .select(callback)?
+        .wrap("crate::main_loop::session::discover_tests(snapshot, subscriptions.clone(), _)")?;
 
     let task = item("GlobalState::prime_caches")
         .call("spawn_with_sender")
-        .declared_by(&spawn_with_sender)
-        .argument("task");
+        .argument(&spawn_with_sender);
     source
         .select(task.clone().call("snapshot"))?
         .redirect("pending_snapshot")?;
@@ -496,19 +504,17 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
         .add_parameter("analysis: _")?;
     source
         .select(callback)?
-        .delegate("crate::main_loop::session::prime_caches", &["analysis"])?;
+        .wrap("crate::main_loop::session::prime_caches(analysis, _)")?;
 
-    for (variant, helper, context, parameter) in [
+    for (variant, template, parameter) in [
         (
             "DeferredTask::CheckIfIndexed",
-            "crate::main_loop::session::check_if_indexed",
-            &["snap", "uri.clone()"][..],
+            "crate::main_loop::session::check_if_indexed(snap, uri.clone(), _)",
             "snap: _",
         ),
         (
             "DeferredTask::CheckProcMacroSources",
-            "crate::main_loop::session::check_proc_macro_sources",
-            &["analysis", "modified_rust_files.clone()"][..],
+            "crate::main_loop::session::check_proc_macro_sources(analysis, modified_rust_files.clone(), _)",
             "analysis: _",
         ),
     ] {
@@ -518,15 +524,14 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
             .redirect("pending_snapshot")?;
         let callback = scope
             .call("spawn_with_sender")
-            .declared_by(&spawn_with_sender)
-            .argument("task")
+            .argument(&spawn_with_sender)
             .closure()
             .has(root().parameter("sender"));
         source
             .select(callback.clone())?
             .at(root().parameter("sender").before())
             .add_parameter(parameter)?;
-        source.select(callback)?.delegate(helper, context)?;
+        source.select(callback)?.wrap(template)?;
     }
 
     source
@@ -715,9 +720,8 @@ fn patch_dispatch_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         .call("spawn")
         .child(root().closure());
     source.select(callback.clone())?.add_parameter("world: _")?;
-    source.select(callback)?.delegate(
-        "crate::handlers::dispatch::shared_dispatch::on_with_thread_intent",
-        &["world", "req.clone()"],
+    source.select(callback)?.wrap(
+        "crate::handlers::dispatch::shared_dispatch::on_with_thread_intent(world, req.clone(), _)",
     )?;
     Ok(())
 }
