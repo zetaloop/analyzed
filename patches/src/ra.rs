@@ -187,6 +187,9 @@ fn github_get(agent: &ureq::Agent, path: &str) -> Result<serde_json::Value, Box<
 }
 
 fn patch_root_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(item("DHAT_PROFILER"))?
+        .set_type("std::sync::Mutex<Option<(dhat::Profiler, paths::AbsPathBuf)>>")?;
     for (declaration, file_name) in [
         ("pub mod shared_analyzer", "shared_analyzer.rs"),
         (
@@ -461,12 +464,7 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
 }
 
 fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<dyn Error>> {
-    for import in [
-        "SourceDatabase",
-        "Connection",
-        "file_id_to_url",
-        "url_to_file_id",
-    ] {
+    for import in ["SourceDatabase", "file_id_to_url", "url_to_file_id"] {
         source.select(root().import(import))?.remove()?;
     }
     let spawn = pool.declaration(
@@ -482,7 +480,18 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
             .parameter("task"),
     )?;
     source.select(root())?.add_use("pub use crate::shared_analyzer::run_shared_rust_analyzer_lsp_session_with_config as main_loop;")?;
-    source.select(item("main_loop"))?.remove()?;
+    source.select(item("main_loop"))?.rename("run")?;
+    source
+        .select(item("run").call("GlobalState::new"))?
+        .wrap("{ session::initialize_rayon(); _? }")?;
+    let profile = item("run")
+        .if_expr()
+        .has(root().condition().call("dhat_output_file"));
+    let builder = source.select(profile.clone().call("build"))?.text();
+    let condition = source.select(profile.clone().condition())?.text();
+    source.select(profile)?.set_value(&format!(
+        "if {condition} {{ crate::DHAT_PROFILER.lock().unwrap().get_or_insert_with(|| ({builder}, dhat_output_file)); }}"
+    ))?;
     source.select(item("Event"))?.set_visibility("pub(crate)")?;
     for variant in [
         "FetchedWorkspace(FetchWorkspaceResponse)",
@@ -681,6 +690,22 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
 }
 
 fn patch_session_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(root())?
+        .add_use("pub use crate::main_loop::run as main_loop;")?;
+    source
+        .select(item("run_session").call("crate::main_loop"))?
+        .redirect("self::main_loop")?;
+    source
+        .select(
+            item("run_session")
+                .if_expr()
+                .has(root().condition().call("discover_workspace_config")),
+        )?
+        .extract(
+            "pub(crate) fn discover_workspaces(config: &mut Config)",
+            &["&mut config"],
+        )?;
     source.select(item("IoThreads"))?.add_variant("External")?;
     source
         .select(
@@ -808,6 +833,21 @@ fn patch_dispatch_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_request_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    let save = item("handle_memory_usage")
+        .if_expr()
+        .has(root().condition().call("dhat_output_file"));
+    source
+        .select(save.clone().call("take"))?
+        .wrap("_.unzip()")?;
+    source
+        .select(save.clone().call("drop"))?
+        .set_value("drop(old_profiler.0)")?;
+    source
+        .select(save.clone().call("build"))?
+        .wrap("(_, dhat_output_file.clone())")?;
+    source.select(save.call("Ok"))?.wrap(
+        "match old_profiler.1 { Some(dhat_output_file) => _, None => Ok(format!(\"Memory profiling started for {dhat_output_file}.\")) }"
+    )?;
     for name in ["handle_workspace_reload", "handle_proc_macros_rebuild"] {
         let replacement = format!("_{name}");
         source.select(item(name))?.rename(&replacement)?;
@@ -920,6 +960,9 @@ fn patch_slow_tests(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
         })?;
     }
     sources.edit(slow_tests.join("support.rs"), |source| {
+        source
+            .select(root().import("main_loop"))?
+            .redirect("ra_ap_rust_analyzer::session::main_loop")?;
         source
             .select(item("lines_match"))?
             .rename("_original_lines_match")?;
