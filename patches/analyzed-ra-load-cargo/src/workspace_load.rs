@@ -71,15 +71,17 @@ pub fn load_workspace_change(
         version: 0,
     });
 
-    let (_, file_texts, source_roots) = crate_graph_change(
-        crate_graph.clone(),
-        proc_macros.iter().cloned().collect(),
-        &source_root_config,
-        &mut vfs,
-        &receiver,
-        &mut file_id_map,
-        &mut allocate_file_id,
-    );
+    let mut file_texts = Vec::new();
+    load_files(&mut vfs, &receiver, |vfs, file_id, text| {
+        let path = vfs.file_path(file_id);
+        let file_id = analyzed_file_id(file_id, path, &mut file_id_map, &mut allocate_file_id);
+        file_texts.push((file_id, text));
+    });
+    let source_roots = source_root_config
+        .partition(&vfs)
+        .into_iter()
+        .map(|root| analyzed_source_root(root, &mut file_id_map, &mut allocate_file_id))
+        .collect();
 
     Ok(WorkspaceLoad {
         crate_graph,
@@ -93,47 +95,6 @@ pub fn load_workspace_change(
         source_root_parent_map,
         proc_macro_server,
     })
-}
-
-pub(crate) fn crate_graph_change(
-    crate_graph: CrateGraphBuilder,
-    proc_macros: ProcMacrosBuilder,
-    source_root_config: &SourceRootConfig,
-    vfs: &mut vfs::Vfs,
-    receiver: &Receiver<vfs::loader::Message>,
-    file_id_map: &mut FxHashMap<FileId, FileId>,
-    allocate_file_id: &mut impl FnMut(FileId, &VfsPath) -> FileId,
-) -> (ChangeWithProcMacros, Vec<(FileId, String)>, Vec<SourceRoot>) {
-    let mut analysis_change = ChangeWithProcMacros::default();
-    let mut file_texts = Vec::new();
-
-    drain_loader(receiver, vfs);
-    let changes = vfs.take_changes();
-    for (_, file) in changes {
-        if let vfs::Change::Create(v, _) | vfs::Change::Modify(v, _) = file.change
-            && let Ok(text) = String::from_utf8(v)
-        {
-            let file_id = analyzed_file_id(
-                file.file_id,
-                vfs.file_path(file.file_id),
-                file_id_map,
-                allocate_file_id,
-            );
-            analysis_change.change_file(file_id, Some(text.clone()));
-            file_texts.push((file_id, text));
-        }
-    }
-    let source_roots: Vec<SourceRoot> = source_root_config
-        .partition(vfs)
-        .into_iter()
-        .map(|root| analyzed_source_root(root, file_id_map, allocate_file_id))
-        .collect();
-    analysis_change.set_roots(source_roots.clone());
-
-    analysis_change.set_crate_graph(crate_graph);
-    analysis_change.set_proc_macros(proc_macros);
-
-    (analysis_change, file_texts, source_roots)
 }
 
 pub fn workspace_source_root_config(workspace: &ProjectWorkspace) -> SourceRootConfig {
@@ -174,18 +135,14 @@ pub(crate) fn load_crate_graph_into_db(
     receiver: &Receiver<vfs::loader::Message>,
     db: &mut RootDatabase,
 ) {
-    let mut file_id_map = FxHashMap::default();
-    let mut allocate_file_id = |file_id, _: &VfsPath| file_id;
-    let (analysis_change, _, _) = crate_graph_change(
-        crate_graph,
-        proc_macros,
-        &source_root_config,
-        vfs,
-        receiver,
-        &mut file_id_map,
-        &mut allocate_file_id,
-    );
+    let mut analysis_change = ChangeWithProcMacros::default();
     db.enable_proc_attr_macros();
+    load_files(vfs, receiver, |_, id, text| {
+        analysis_change.change_file(id, Some(text))
+    });
+    analysis_change.set_roots(source_root_config.partition(vfs));
+    analysis_change.set_crate_graph(crate_graph);
+    analysis_change.set_proc_macros(proc_macros);
     db.apply_change(analysis_change);
 }
 
@@ -251,25 +208,6 @@ fn eq_ignore_underscore(s1: &str, s2: &str) -> bool {
             let c2_underscore = c2 == &b'_' || c2 == &b'-';
             c1 == c2 || (c1_underscore && c2_underscore)
         })
-}
-
-fn drain_loader(receiver: &Receiver<vfs::loader::Message>, vfs: &mut vfs::Vfs) {
-    while let Ok(task) = receiver.recv() {
-        match task {
-            vfs::loader::Message::Progress {
-                n_done: LoadingProgress::Finished,
-                ..
-            } => break,
-            vfs::loader::Message::Progress { .. } => (),
-            vfs::loader::Message::Loaded { files } | vfs::loader::Message::Changed { files } => {
-                let _p =
-                    tracing::info_span!("load_cargo::load_crate_craph/LoadedChanged").entered();
-                for (path, contents) in files {
-                    vfs.set_file_contents(path.into(), contents);
-                }
-            }
-        }
-    }
 }
 
 fn analyzed_file_id(
