@@ -1,7 +1,7 @@
 use std::{ops::ControlFlow, sync::Arc};
 
 use base_db::{Crate as BaseCrate, SourceRootId};
-use hir::{Crate as HirCrate, symbols::FileSymbol};
+use hir::{Crate as HirCrate, Semantics, symbols::FileSymbol};
 use rustc_hash::FxHashSet;
 use vfs::FileId;
 
@@ -14,17 +14,24 @@ impl RootDatabase {
     }
 
     pub fn is_file_visible(&self, file_id: FileId) -> bool {
+        self.is_crate_root_visible(file_id)
+            || Semantics::new(self)
+                .file_to_module_defs(file_id)
+                .any(|module| self.is_hir_crate_visible(module.krate(self)))
+    }
+
+    fn is_crate_root_visible(&self, file_id: FileId) -> bool {
         self.visible_files
             .as_ref()
             .is_none_or(|visible_files| visible_files.contains(&file_id))
     }
 
     pub fn is_crate_visible(&self, krate: BaseCrate) -> bool {
-        self.is_file_visible(krate.data(self).root_file_id)
+        self.is_crate_root_visible(krate.data(self).root_file_id)
     }
 
     pub fn is_hir_crate_visible(&self, krate: HirCrate) -> bool {
-        self.is_file_visible(krate.root_file(self))
+        self.is_crate_root_visible(krate.root_file(self))
     }
 
     pub fn visible_base_crates(
