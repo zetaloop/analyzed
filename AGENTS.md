@@ -11,7 +11,7 @@ A SharedWorld is the analysis database sharing boundary. It holds one AnalysisHo
 - The registry groups sessions by `SharedAnalyzerWorldKey`. Incompatible toolchains or Cargo/load settings get their own world.
 - Proc-macro server pools are process-global; pools are shared only when their process configuration matches, while workspace and view configuration remain world-local.
 - Workspace roots, linked projects, excluded paths, and client analysis settings belong to the view. A session is a view over a world, not another database, and may see only part of the merged crate graph.
-- When a workspace loads into a world, its source roots and crate graph merge into the shared database. Crate sharing relies on salsa interning: identical crate inputs re-intern to the same ID, so shared dependencies are analyzed once.
+- When a workspace loads into a world, its source roots and crate graph merge into the shared database. `CrateGraphBuilder::set_in_db` uses `CratesMap` to reuse an existing Salsa `Crate` input for the same `UniqueCrateData` key and updates only the fields that changed.
 - SharedWorld is the only path to the database. New write paths must go through its input application code instead of touching the host directly, otherwise other sessions see inconsistent state or miss coordination.
 - A thread must not hold a live `Analysis` while acquiring another world or GC permit.
 - Open files stay on the shared base while their contents match disk. Unsaved changes use session-local overlay file IDs and overlay crate cones. When the buffer converges back to the on-disk text, the overlay is removed and the session returns to the shared path.
