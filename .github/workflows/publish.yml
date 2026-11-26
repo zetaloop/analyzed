@@ -26,8 +26,10 @@ jobs:
       - name: Install Rust toolchain
         run: rustup update --no-self-update stable
 
-      - name: Fetch dependencies
-        run: cargo fetch --locked
+      - name: Generate patched crates
+        run: cargo patches
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Authenticate with crates.io
         id: auth
@@ -35,23 +37,24 @@ jobs:
 
       - name: Publish
         run: |
-          members=$(cargo metadata --format-version 1 --no-deps --locked |
-            jq -r '.packages[] | select(.publish != []) | "\(.name)@\(.version)"')
-          excludes=()
-          for spec in $members; do
-            name=${spec%@*}
-            version=${spec#*@}
-            if curl -sf "https://index.crates.io/${name:0:2}/${name:2:2}/$name" |
-              jq -se --arg v "$version" 'any(.[]; .vers == $v)' >/dev/null; then
-              echo "already published: $spec"
-              excludes+=(--exclude "$name")
+          for manifest in patches/target/out/Cargo.toml Cargo.toml; do
+            cargo fetch --manifest-path "$manifest"
+            members=$(cargo metadata --manifest-path "$manifest" --format-version 1 --no-deps --locked |
+              jq -r '.packages[] | select(.publish != []) | "\(.name)@\(.version)"')
+            excludes=()
+            for spec in $members; do
+              name=${spec%@*}
+              version=${spec#*@}
+              if curl -sf "https://index.crates.io/${name:0:2}/${name:2:2}/$name" |
+                jq -se --arg v "$version" 'any(.[]; .vers == $v)' >/dev/null; then
+                echo "already published: $spec"
+                excludes+=(--exclude "$name")
+              fi
+            done
+            if [ $((${#excludes[@]} / 2)) -lt "$(wc -w <<<"$members")" ]; then
+              cargo publish --manifest-path "$manifest" --workspace --locked --allow-dirty "${excludes[@]}"
             fi
           done
-          if [ $((${#excludes[@]} / 2)) -eq "$(wc -w <<<"$members")" ]; then
-            echo "nothing to publish"
-            exit 0
-          fi
-          cargo publish --workspace --locked "${excludes[@]}"
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

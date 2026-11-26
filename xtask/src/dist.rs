@@ -145,7 +145,7 @@ fn build(sh: &Shell, target: &Target, training_dir: Option<PathBuf>) -> anyhow::
         with_rustflags(
             cmd!(
                 sh,
-                "cargo build -p analyzed --target {cargo_target} {features...} --release"
+                "cargo build --config patches/local.toml -p analyzed --target {cargo_target} {features...} --release"
             ),
             &rustflags,
         )
@@ -169,7 +169,7 @@ fn build(sh: &Shell, target: &Target, training_dir: Option<PathBuf>) -> anyhow::
     with_rustflags(
         cmd!(
             sh,
-            "cargo pgo build -- -p analyzed --target {cargo_target} {features...}"
+            "cargo pgo build -- --config patches/local.toml -p analyzed --target {cargo_target} {features...}"
         ),
         &rustflags,
     )
@@ -187,7 +187,7 @@ fn build(sh: &Shell, target: &Target, training_dir: Option<PathBuf>) -> anyhow::
     with_rustflags(
         cmd!(
             sh,
-            "cargo pgo optimize build -- -p analyzed --target {cargo_target} {features...}"
+            "cargo pgo optimize build -- --config patches/local.toml -p analyzed --target {cargo_target} {features...}"
         ),
         &rustflags,
     )

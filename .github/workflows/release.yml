@@ -25,6 +25,7 @@ env:
 jobs:
   check:
     name: check (${{ matrix.os }})
+    needs: matrix
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-14]
@@ -40,15 +41,35 @@ jobs:
           rustup update --no-self-update stable
           rustup component add rust-src rustfmt clippy
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: patched-crates
+          path: patches/target
+      - run: tar -xzf patches/target/crates.tar.gz -C patches/target
+
       - name: Format
         if: matrix.os == 'ubuntu-latest'
-        run: cargo fmt --all --check
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path patches/Cargo.toml --check
+          git ls-files -z 'patches/analyzed-*/*.rs' | xargs -0 rustfmt --edition 2024 --check
 
       - name: Clippy
         if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --config patches/local.toml --workspace --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path patches/Cargo.toml --all-targets --locked -- -D warnings
+
+      - name: Clippy (patched crates)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: patches/target/out
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
+        run: cargo --config patches/local.toml test --workspace --locked
+
+      - name: Upstream tests
+        working-directory: patches/target/out
         run: cargo test --workspace --locked
 
   matrix:
@@ -62,9 +83,21 @@ jobs:
       - name: Install Rust toolchain
         run: rustup update --no-self-update stable
 
+      - name: Generate patched crates
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cargo patches
+          tar --exclude=out/target -czf patches/target/crates.tar.gz -C patches/target out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: patched-crates
+          path: patches/target/crates.tar.gz
+
       - name: Compute the target matrix
         id: matrix
-        run: echo "matrix=$(cargo xtask matrix)" >> "$GITHUB_OUTPUT"
+        run: echo "matrix=$(cargo --config patches/local.toml xtask matrix)" >> "$GITHUB_OUTPUT"
 
   dist:
     name: dist (${{ matrix.target }})
@@ -92,6 +125,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: patched-crates
+          path: patches/target
+      - run: tar -xzf patches/target/crates.tar.gz -C patches/target
+
       - name: Install rustup (manylinux)
         if: matrix.container && matrix.container != 'rust:alpine'
         run: |
@@ -118,11 +157,13 @@ jobs:
           path: pgo-training
 
       - name: Dist
-        run: cargo xtask dist ${{ matrix.pgo && '--training-dir pgo-training' || '' }}
+        run: cargo --config patches/local.toml xtask dist ${{ matrix.pgo && '--training-dir pgo-training' || '' }}
 
       - name: Smoke test (analysis-stats on the repository)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: target/${{ matrix.target }}/release/analyzed analysis-stats . -q
+        run: |
+          cat patches/local.toml >> .cargo/config.toml
+          target/${{ matrix.target }}/release/analyzed analysis-stats . -q
 
       - name: Smoke test (analysis-stats on rust std)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -179,8 +220,8 @@ jobs:
       - name: Compose the release notes
         id: notes
         run: |
-          release=$(sed -n 's/^release = "\(.*\)"/\1/p' crates/analyzed-ra/Cargo.toml)
-          tag=$(sed -n 's/^tag = "\(.*\)"/\1/p' crates/analyzed-ra/Cargo.toml)
+          release=$(sed -n 's/^release = "\(.*\)"/\1/p' patches/Cargo.toml)
+          tag=$(sed -n 's/^tag = "\(.*\)"/\1/p' patches/Cargo.toml)
           tar -xzf dist/analyzed-x86_64-unknown-linux-gnu-*.tar.gz -C "$RUNNER_TEMP"
           reported=$("$RUNNER_TEMP/analyzed" --version)
           case "$reported" in

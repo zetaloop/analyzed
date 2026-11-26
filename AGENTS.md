@@ -85,7 +85,7 @@ The workspace has several crates under `crates/`. The ones relevant for most cha
 
 ## Release
 
-Ship a version by bumping every crate to the same number (including the internal `=x.y.z` cross-dependency pins) and pushing the `vX.Y.Z` tag. CI builds the targets and creates a draft release; publishing the draft triggers `publish.yml`, which uploads all crates to crates.io through Trusted Publishing. The publish job is idempotent — it skips versions that are already live — so re-running it (or dispatching it with the tag as input) resumes an interrupted upload.
+Ship a version by bumping the product workspace and its internal `=x.y.z` cross-dependency pins, then pushing the `vX.Y.Z` tag. Generated crates take their version from the product workspace. CI prepares them once for all release targets and creates a draft release. Publishing the draft triggers `publish.yml`, which publishes the generated crates before their consumers through Trusted Publishing. The publish job is idempotent — it skips versions that are already live — so re-running it (or dispatching it with the tag as input) resumes an interrupted upload.
 
 ## Workflow
 
