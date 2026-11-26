@@ -408,6 +408,9 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
 }
 
 fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<dyn Error>> {
+    for import in ["file_id_to_url", "url_to_file_id"] {
+        source.select(root().import(import))?.remove()?;
+    }
     let spawn = pool.declaration(
         root()
             .implementation("TaskPool<T>")
@@ -534,33 +537,22 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
         source.select(callback)?.wrap(template)?;
     }
 
-    source
-        .select(
-            item("GlobalState::_handle_event")
-                .arm("PrimeCachesProgress::End")
-                .call("trigger_garbage_collection"),
-        )?
-        .extract("fn mark_prime_caches_gc(&mut self)", &[])?;
-    source
-        .select(item("mark_prime_caches_gc"))?
-        .rename("_mark_prime_caches_gc")?;
-    source
-        .select(item("_mark_prime_caches_gc"))?
-        .add_attribute("#[allow(dead_code)]")?;
-    source
-        .select(
+    for (scope, replacement) in [
+        (
+            item("GlobalState::_handle_event").arm("PrimeCachesProgress::End"),
+            "self.mark_prime_caches_gc()",
+        ),
+        (
             item("GlobalState::_handle_event")
                 .if_expr()
-                .has(root().condition().references("self.last_gc_revision"))
-                .call("trigger_garbage_collection"),
-        )?
-        .extract("fn mark_idle_gc(&mut self)", &[])?;
-    source
-        .select(item("mark_idle_gc"))?
-        .rename("_mark_idle_gc")?;
-    source
-        .select(item("_mark_idle_gc"))?
-        .add_attribute("#[allow(dead_code)]")?;
+                .has(root().condition().references("self.last_gc_revision")),
+            "self.mark_idle_gc()",
+        ),
+    ] {
+        source
+            .select(scope.call("trigger_garbage_collection"))?
+            .set_value(replacement)?;
+    }
     source
         .select(
             item("GlobalState::_handle_event")
@@ -569,24 +561,17 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
                 .for_loop()
                 .body(),
         )?
-        .extract(
-            "fn publish_changed_diagnostics(&mut self, file_id: FileId)",
-            &["file_id"],
+        .set_value("{ self.publish_changed_diagnostics(file_id); }")?;
+    source
+        .select(
+            item("GlobalState::handle_flycheck_msg")
+                .arm("FlycheckMessage::AddDiagnostic")
+                .for_loop()
+                .body(),
+        )?
+        .set_value(
+            "{ self.record_flycheck_diagnostic(id, generation, package_id.clone(), diag); }",
         )?;
-    source
-        .select(item("publish_changed_diagnostics"))?
-        .rename("_publish_changed_diagnostics")?;
-    source
-        .select(item("_publish_changed_diagnostics"))?
-        .add_attribute("#[allow(dead_code)]")?;
-    source.select(item("GlobalState::handle_flycheck_msg").arm("FlycheckMessage::AddDiagnostic").for_loop().body())?
-        .extract("fn record_flycheck_diagnostic(&mut self, id: usize, generation: DiagnosticsGeneration, package_id: Option<crate::flycheck::PackageSpecifier>, diag: crate::diagnostics::flycheck_to_proto::MappedRustDiagnostic)", &["id", "generation", "package_id.clone()", "diag"])?;
-    source
-        .select(item("record_flycheck_diagnostic"))?
-        .rename("_record_flycheck_diagnostic")?;
-    source
-        .select(item("_record_flycheck_diagnostic"))?
-        .add_attribute("#[allow(dead_code)]")?;
     for field in [
         "shared: self.shared.clone()",
         "reload_id: None",
@@ -609,13 +594,11 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
         .set_visibility("pub(crate)")?;
     source
         .select(
-            item("GlobalState::handle_task").arm("ProcMacroProgress::End"),
+            item("GlobalState::handle_task")
+                .arm("ProcMacroProgress::End")
+                .body(),
         )?
-        .extract(
-            "fn finish_proc_macros(&mut self, change: crate::shared_analyzer::SharedProcMacroLoadResponse, cancellation_time: &mut Option<Duration>) -> (Option<Progress>, Option<String>)",
-            &["change", "&mut cancellation_time"],
-        )?;
-    source.select(item("finish_proc_macros"))?.remove()?;
+        .set_value("self.finish_proc_macros(change, &mut cancellation_time)")?;
     source
         .select(
             item("GlobalState::handle_task")
@@ -649,6 +632,7 @@ fn patch_op_queue_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source.select(root().import("ProcMacroClient"))?.remove()?;
     source.describe("ProcMacroProgress::End(change)")?;
     source
         .select(item("ProcMacroProgress").variant("End").field("change"))?
@@ -696,16 +680,7 @@ fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
                 .if_expr()
                 .has(root().condition().call("expand_proc_macros")),
         )?
-        .extract(
-            "fn set_proc_macro_clients(&mut self, same_workspaces: bool)",
-            &["same_workspaces"],
-        )?;
-    source
-        .select(item("set_proc_macro_clients"))?
-        .rename("_set_proc_macro_clients")?;
-    source
-        .select(item("_set_proc_macro_clients"))?
-        .add_attribute("#[allow(dead_code)]")?;
+        .set_value("self.set_proc_macro_clients(same_workspaces)")?;
     Ok(())
 }
 
