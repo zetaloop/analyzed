@@ -514,41 +514,17 @@ impl crate::global_state::GlobalState {
 }
 
 pub(crate) fn prime_caches(
-    analysis: AssertUnwindSafe<crate::shared_analyzer::SharedAnalyzerPendingAnalysis>,
-    f: impl FnOnce(AssertUnwindSafe<ide::Analysis>, Sender<super::Task>)
-    + Send
-    + std::panic::UnwindSafe
-    + 'static,
-) -> impl FnOnce(Sender<super::Task>) + Send + std::panic::UnwindSafe + 'static {
-    pending_analysis(
-        analysis,
-        super::Task::PrimeCaches(super::PrimeCachesProgress::End { cancelled: true }),
-        f,
-    )
-}
-
-fn pending_analysis(
-    analysis: AssertUnwindSafe<crate::shared_analyzer::SharedAnalyzerPendingAnalysis>,
-    retry: super::Task,
-    f: impl FnOnce(AssertUnwindSafe<ide::Analysis>, Sender<super::Task>)
-    + Send
-    + std::panic::UnwindSafe
-    + 'static,
-) -> impl FnOnce(Sender<super::Task>) + Send + std::panic::UnwindSafe + 'static {
-    move |sender| {
-        let (analysis, snapshot) = analysis.0.activate_snapshot();
-        let (pending, tasks) = crossbeam_channel::unbounded();
-        let result =
-            std::panic::catch_unwind(AssertUnwindSafe(|| f(AssertUnwindSafe(analysis), pending)));
-        if snapshot.replayable() {
-            sender.send(retry).unwrap();
-        } else if let Err(payload) = result {
-            std::panic::resume_unwind(payload);
-        } else {
-            for task in tasks {
-                sender.send(task).unwrap();
-            }
-        }
+    pending: &crate::shared_analyzer::SharedAnalyzerPendingAnalysis,
+    f: impl FnOnce(ide::Analysis) -> ide::Cancellable<()>,
+) -> ide::Cancellable<()> {
+    let (analysis, snapshot) = pending.activate_snapshot();
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| f(analysis)));
+    if snapshot.replayable() {
+        return Err(ide_db::base_db::salsa::Cancelled::Local);
+    }
+    match result {
+        Ok(result) => result,
+        Err(payload) => std::panic::resume_unwind(payload),
     }
 }
 
@@ -611,13 +587,25 @@ pub(crate) fn check_proc_macro_sources(
     + std::panic::UnwindSafe
     + 'static,
 ) -> impl FnOnce(Sender<super::Task>) + Send + std::panic::UnwindSafe + 'static {
-    pending_analysis(
-        analysis,
-        super::Task::RetryDeferred(super::DeferredTask::CheckProcMacroSources(
-            modified_rust_files,
-        )),
-        f,
-    )
+    move |sender| {
+        let (analysis, snapshot) = analysis.0.activate_snapshot();
+        let (pending, tasks) = crossbeam_channel::unbounded();
+        let result =
+            std::panic::catch_unwind(AssertUnwindSafe(|| f(AssertUnwindSafe(analysis), pending)));
+        if snapshot.replayable() {
+            sender
+                .send(super::Task::RetryDeferred(
+                    super::DeferredTask::CheckProcMacroSources(modified_rust_files),
+                ))
+                .unwrap();
+        } else if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        } else {
+            for task in tasks {
+                sender.send(task).unwrap();
+            }
+        }
+    }
 }
 
 pub(crate) fn fetch_native_diagnostics(
