@@ -355,10 +355,6 @@ impl crate::global_state::GlobalState {
         change
     }
 
-    pub(crate) fn base_url_to_file_id(&self, url: &Uri) -> anyhow::Result<Option<FileId>> {
-        self.shared.base_url_to_file_id(url)
-    }
-
     pub(crate) fn filter_diagnostics(
         &self,
         diagnostics: Vec<lsp_types::Diagnostic>,
@@ -395,31 +391,6 @@ impl crate::global_state::GlobalState {
             .collect::<Vec<_>>();
         let diagnostics = self.filter_diagnostics(diagnostics);
         self.publish_diagnostics(uri, version, diagnostics);
-    }
-
-    pub(crate) fn record_flycheck_diagnostic(
-        &mut self,
-        id: usize,
-        generation: crate::diagnostics::DiagnosticsGeneration,
-        package_id: Option<crate::flycheck::PackageSpecifier>,
-        diag: crate::diagnostics::flycheck_to_proto::MappedRustDiagnostic,
-    ) {
-        match self.base_url_to_file_id(&diag.url) {
-            Ok(Some(file_id)) => self.diagnostics.add_check_diagnostic(
-                id,
-                generation,
-                &package_id,
-                file_id,
-                diag.diagnostic,
-                diag.fix,
-            ),
-            Ok(None) => {}
-            Err(err) => {
-                tracing::error!(
-                    "flycheck {id}: File with cargo diagnostic not found in VFS: {err}"
-                );
-            }
-        };
     }
 
     pub(crate) fn mark_prime_caches_gc(&mut self) {

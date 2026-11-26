@@ -643,12 +643,9 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
         .select(
             item("GlobalState::handle_flycheck_msg")
                 .arm("FlycheckMessage::AddDiagnostic")
-                .for_loop()
-                .body(),
+                .call("url_to_file_id"),
         )?
-        .set_value(
-            "{ self.record_flycheck_diagnostic(id, generation, package_id.clone(), diag); }",
-        )?;
+        .set_value("self.shared.base_url_to_file_id(&diag.url)")?;
     for field in [
         "shared: self.shared.clone()",
         "reload_id: None",
