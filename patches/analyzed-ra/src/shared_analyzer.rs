@@ -4450,7 +4450,7 @@ impl SharedWorld {
         loaded: PreparedWorkspaceLoad,
     ) -> (LoadedWorkspace, Vec<(FileId, String)>) {
         let files = LoadedWorkspaceFiles::from_vfs(&loaded.loaded.vfs, &loaded.loaded.file_id_map);
-        let file_texts = loaded.loaded.file_texts.clone();
+        let file_texts = loaded.loaded.file_texts;
         let line_endings = Arc::new(loaded.line_endings.into_iter().collect());
         let source_root_parent_map = loaded.loaded.source_root_parent_map.into_iter().collect();
 
