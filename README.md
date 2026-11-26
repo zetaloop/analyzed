@@ -12,10 +12,11 @@ cargo binstall analyzed
 
 > We plan to add official packages for [scoop](https://github.com/ScoopInstaller/Scoop/wiki/Criteria-for-including-apps-in-the-main-bucket), [homebrew](https://docs.brew.sh/Acceptable-Formulae), and [nixpkgs](https://github.com/NixOS/nixpkgs/blob/master/pkgs/README.md).
 
-Or from a checkout:
+Or install the checkout with its local rust-analyzer patches:
 
 ```sh
-cargo install --path crates/analyzed
+cargo patches
+cargo install --path crates/analyzed --config patches/local.toml --locked
 ```
 
 ## Usage
@@ -34,7 +35,7 @@ Sessions share a backend when their toolchain and Cargo configuration match. Eac
 
 ## How it works
 
-Before compiling, the build takes the `ra_ap_*` packages selected by Cargo, applies the project patches, and emits the bridge crates used by `analyzed`. Each release targets one upstream version and passes the upstream test suites, including the LSP end-to-end tests.
+Each release uses patched `ra_ap_*` crates built from one rust-analyzer release. The `patches/` workspace prepares these crates for publication and runs the upstream test suites, including the LSP end-to-end tests.
 
 ## License
 

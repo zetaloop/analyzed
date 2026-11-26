@@ -20,19 +20,19 @@ Do not add per-test or per-session world separation. The project only proves its
 
 ## Patching
 
-The `analyzed-ra*` crates patch unpacked upstream sources in `build.rs`, then compile the result from `OUT_DIR`. Behavioral changes live in normal `src` files; `build.rs` mounts them and applies structural edits to upstream items.
+`patches/` is the independent Cargo workspace that generates the `analyzed-ra*` crates. Its `src/` modules apply structural edits to the published upstream sources; `patches/analyzed-ra*/` contains the Rust modules and test helpers added to those packages. `cargo patches` writes the complete crates to `patches/target/out/`. The application depends on their registry versions; `--config patches/local.toml` selects the local build during development.
 
 We keep our modifications to the upstream code minimal. Copying large blocks of upstream logic into our own files is the wrong approach. Instead:
 
-- Patches are declared in `build.rs` through `override` selectors and editing methods. Anchor on symbols and structure only: no ordinal positions, no statement text, no textual search.
+- Patches are declared through `override` selectors and editing methods. Anchor on symbols and structure only: no ordinal positions, no statement text, no textual search.
 - Work at the symbol level where possible: adjust visibility, rename a function, add a field or parameter.
 - When a function body must change: rename the upstream function to `_original_name`, inject a replacement with the original name that delegates to `_original_name` where possible. When delegation isn't feasible, mark `_original_name` as `#[allow(dead_code)]`.
 - For logic that's inlined inside a large function and can't be reached otherwise: extract the relevant region into a method, then follow the same rename-and-replace approach. Do this only when necessary.
 - Logic duplicated from upstream (excluding variable renames and type adjustments) should not exceed roughly 30% of the function. A few-line helper is fine. The threshold is about real duplication, not counting lines.
 - Don't alter upstream execution flow or response timing to avoid duplication. The external behavior must stay identical to upstream.
-- Injected names carry no ownership markers. A replacement keeps the upstream name; a new item takes a name in upstream style, checked for collisions; an owned module whose name clashes with an upstream file takes a `shared_` prefix. The patch declarations in `build.rs` are the authoritative list of injection points.
+- Injected names carry no ownership markers. A replacement keeps the upstream name; a new item takes a name in upstream style, checked for collisions; an owned module whose name clashes with an upstream file takes a `shared_` prefix. The patch declarations in `patches/src/` are the authoritative list of injection points.
 
-Patches apply in order; an earlier rename changes what later anchors resolve. Don't edit generated files. Fix the patch source and rebuild. When bumping the upstream pin, update the whole `ra_ap_*` family together with the `[package.metadata.upstream]` release and tag pins, and mirror upstream workspace dependency changes in the bridge manifests; the build derives and verifies the version identity, there is no manual version mapping. The release facts (target matrix, runners, build flags, PGO setup, packaging) live in `xtask`'s target table, and the release workflow derives its job matrix from `cargo xtask matrix`. They mirror the upstream release configuration; nothing syncs them to upstream automatically, so reconcile them in the same bump.
+Patches apply in order; an earlier rename changes what later anchors resolve. Don't edit generated files. Fix the patch source and regenerate. When bumping the upstream pin, update `patches/Cargo.toml`, including its `[package.metadata.upstream]` release and tag, and the application's direct `ra_ap_*` dependencies together. The generator derives each manifest from its upstream package and verifies the release identity. The release facts (target matrix, runners, build flags, PGO setup, packaging) live in `xtask`'s target table, and the release workflow derives its job matrix from `cargo xtask matrix`. They mirror the upstream release configuration; nothing syncs them to upstream automatically, so reconcile them in the same bump.
 
 ## Platform & IPC
 
@@ -48,7 +48,7 @@ The daemon leaves nothing in the user's home directory. On Unix, the runtime dir
 
 Upstream parity tests must pass under default parallel execution with shared state. This is the core guarantee: running under sharing and concurrency must not produce any inconsistencies compared to standalone rust-analyzer.
 
-- The suites are `lib_parity` and `lsp_parity` in `crates/analyzed-ra`. Local runs require `RUN_SLOW_TESTS=1`; a 0-second finish means they were skipped. `lsp_parity` must finish within 60 seconds.
+- The generated workspace runs the upstream library tests in `analyzed-ra`, `analyzed-ra-ide` and `analyzed-ra-ide-db`, and the `lsp_parity` integration suite. Local LSP runs require `RUN_SLOW_TESTS=1`; a 0-second finish means they were skipped. `lsp_parity` must finish within 60 seconds.
 - Don't serialize test suites or isolate shared state to make tests pass. If a test only passes with `--test-threads=1`, there's a real sharing bug.
 - Static checks (`fmt`, `check`, `clippy`) at zero warnings. No lint bypass comments.
 - Don't add new tests for shared behavior unless asked.
@@ -56,16 +56,20 @@ Upstream parity tests must pass under default parallel execution with shared sta
 The complete local verification flow is:
 
 ```sh
+cargo patches
 cargo fmt --all --check
-cargo check --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-RUN_SLOW_TESTS=1 cargo test --workspace --locked
+cargo fmt --manifest-path patches/Cargo.toml --check
+cargo clippy --manifest-path patches/Cargo.toml --all-targets --locked -- -D warnings
+cargo check --config patches/local.toml --workspace --locked
+cargo clippy --config patches/local.toml --workspace --all-targets --locked -- -D warnings
+cargo test --config patches/local.toml --workspace --locked
+(cd patches/target/out && cargo clippy --workspace --all-targets --locked -- -D warnings && RUN_SLOW_TESTS=1 cargo test --workspace --locked)
 ```
 
 After an upstream bump or release workflow change, also run:
 
 ```sh
-cargo xtask matrix
+cargo --config patches/local.toml xtask matrix
 actionlint -verbose
 ```
 
@@ -76,9 +80,6 @@ The workspace has several crates under `crates/`. The ones relevant for most cha
 - `analyzed`: CLI binary: `analyzed status`, `stop`, `daemon`, and the stdio-to-daemon bridge.
 - `analyzed-daemon`: service: socket/named-pipe listener, session management, backend lifecycle.
 - `analyzed-ipc`: protocol types and transport for the daemon <> client channel.
-- `analyzed-bridge`: build-time integration: prepares upstream sources with `override`, declares bridge dependency replacements, and restores rust-analyzer's published source names.
-
-The remaining `analyzed-ra*` crates are the bridge crates that mirror one `ra_ap_*` upstream crate each. Their `build.rs` patches the upstream source and re-exports the result. The crate name tells you which upstream layer it wraps (e.g., `analyzed-ra-ide-db` wraps `ra_ap_ide_db`).
 
 `xtask` at the workspace root is the release tooling: `cargo xtask dist` builds and packages the release artifact for one target, taking `--training-dir` for PGO targets; `cargo xtask matrix` prints the CI job matrix from the same target table.
 
