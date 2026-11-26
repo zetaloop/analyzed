@@ -1,34 +1,19 @@
-use std::{
-    env,
-    error::Error,
-    fmt, fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{env, error::Error, fmt, fs, path::Path, time::Duration};
 
-use analyzed_bridge as build_support;
-use r#override::{Source, Sources, TargetKind, arm, item, root};
+use r#override::{Source, Sources, arm, item, root};
 
-const RA_PACKAGE: &str = "ra_ap_rust-analyzer";
 const RA_REPOSITORY: &str = "rust-lang/rust-analyzer";
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let (mut sources, revision) = build_support::prepare_bridge_package(
-        RA_PACKAGE,
-        "ra_ap_rust_analyzer_bridge",
-        &[(TargetKind::Test, "slow-tests")],
-        &["ide", "ide-completion", "ide-db", "ide-ssr", "load-cargo"],
-    )?;
-    build_support::restore_rust_analyzer_source(sources.directory())?;
-    let revision = revision
-        .as_deref()
+pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
+    restore_rust_analyzer_source(&sources.path("src")?)?;
+    let revision = crate_git_revision(sources.directory())?
         .ok_or("ra_ap_rust-analyzer does not contain .cargo_vcs_info.json")?;
     let pinned = pinned_upstream("release")?;
     let pinned_tag = pinned_upstream("tag")?;
     let release = if offline_build() {
         pinned
     } else {
-        match rust_analyzer_release(revision, &pinned_tag) {
+        match rust_analyzer_release(&revision, &pinned_tag) {
             Ok(release) => {
                 if release != pinned {
                     return Err(format!(
@@ -40,9 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 release
             }
             Err(error) if error.is::<GithubUnavailable>() => {
-                println!(
-                    "cargo:warning=could not verify the pinned upstream release {pinned}: {error}"
-                );
+                eprintln!("could not verify the pinned upstream release {pinned}: {error}");
                 pinned
             }
             Err(error) => return Err(error),
@@ -68,23 +51,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     sources.edit("src/handlers/notification.rs", patch_notification_source)?;
     sources.edit("src/handlers/request.rs", patch_request_source)?;
     sources.edit("src/bin/main.rs", patch_driver_source)?;
-    let driver = sources.path("src/bin/main.rs")?;
-    sources.edit("src/lib.rs", |source| patch_root_source(source, &driver))?;
-    patch_slow_tests(&mut sources)?;
-    write_slow_tests_wrapper(&sources.path("tests/slow-tests")?)?;
-    println!("cargo:rustc-env=ANALYZED_RA_RELEASE_VERSION={}", release);
-    println!("cargo:rustc-env=ANALYZED_RA_COMMIT_HASH={revision}");
-    println!("cargo:rerun-if-env-changed=GITHUB_TOKEN");
-    println!("cargo:rerun-if-env-changed=DOCS_RS");
-    println!("cargo:rerun-if-env-changed=CARGO_NET_OFFLINE");
-    println!("cargo:rerun-if-changed=Cargo.toml");
-    println!("cargo:rerun-if-changed=build.rs");
+    sources.edit("src/lib.rs", patch_root_source)?;
+    patch_slow_tests(sources)?;
+    fs::write(
+        sources.path("src/upstream-version")?,
+        format!("{release} {}", &revision[..8]),
+    )?;
     Ok(())
 }
 
 fn pinned_upstream(key: &str) -> Result<String, Box<dyn Error>> {
-    let manifest_path = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("Cargo.toml");
-    let manifest: toml::Table = toml::from_str(&fs::read_to_string(manifest_path)?)?;
+    let manifest: toml::Table = toml::from_str(include_str!("../Cargo.toml"))?;
     manifest
         .get("package")
         .and_then(|value| value.get("metadata"))
@@ -182,7 +159,7 @@ fn github_get(agent: &ureq::Agent, path: &str) -> Result<serde_json::Value, Box<
         .header("Accept", "application/vnd.github+json")
         .header(
             "User-Agent",
-            format!("analyzed/{}", env!("CARGO_PKG_VERSION")),
+            "analyzed (https://github.com/zetaloop/analyzed)",
         )
         .header("X-GitHub-Api-Version", "2022-11-28");
     if let Ok(token) = env::var("GITHUB_TOKEN") {
@@ -209,23 +186,26 @@ fn github_get(agent: &ureq::Agent, path: &str) -> Result<serde_json::Value, Box<
     )?)
 }
 
-fn patch_root_source(source: &mut Source, driver: &Path) -> Result<(), Box<dyn Error>> {
+fn patch_root_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     for (declaration, file_name) in [
         ("pub mod shared_analyzer", "shared_analyzer.rs"),
-        ("pub(crate) mod shared_global_state", "global_state.rs"),
-        ("pub(crate) mod shared_reload", "reload.rs"),
+        (
+            "pub(crate) mod shared_global_state",
+            "shared_global_state.rs",
+        ),
+        ("pub(crate) mod shared_reload", "shared_reload.rs"),
         (
             "pub(crate) mod shared_notification",
-            "handlers/notification.rs",
+            "shared_notification.rs",
         ),
     ] {
         source
             .select(root())?
-            .mount_module(declaration, owned_source_path(file_name))?;
+            .mount_module(declaration, file_name)?;
     }
     source
         .select(root())?
-        .mount_module("pub mod driver", driver)?;
+        .mount_module("pub mod driver", "bin/main.rs")?;
     source.select(root())?.add_use(
         "pub use shared_analyzer::{
     RUST_ANALYZER_VERSION,
@@ -237,12 +217,6 @@ fn patch_root_source(source: &mut Source, driver: &Path) -> Result<(), Box<dyn E
     shared_analyzer_registry,
 };",
     )
-}
-
-fn owned_source_path(file_name: &str) -> PathBuf {
-    PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"))
-        .join("src")
-        .join(file_name)
 }
 
 fn patch_config_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
@@ -644,10 +618,9 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
                 .has(arm("Task::Response")),
         )?
         .add_arm("task => return self.handle_shared_task(task)")?;
-    let session = owned_source_path("session.rs");
     source
         .select(root())?
-        .mount_module("pub(crate) mod session", &session)?;
+        .mount_module("pub(crate) mod session", "main_loop/session.rs")?;
     Ok(())
 }
 
@@ -732,10 +705,9 @@ fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_dispatch_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
-    source.select(root())?.mount_module(
-        "mod shared_dispatch",
-        owned_source_path("shared_dispatch.rs"),
-    )?;
+    source
+        .select(root())?
+        .mount_module("mod shared_dispatch", "shared_dispatch.rs")?;
     source
         .select(item("on_with_thread_intent").call("snapshot"))?
         .redirect("pending_snapshot")?;
@@ -769,10 +741,9 @@ fn patch_flycheck_to_proto_source(source: &mut Source) -> Result<(), Box<dyn Err
     source
         .select(root())?
         .add_use("use self::flycheck_location::location;")?;
-    source.select(root())?.mount_module(
-        "mod flycheck_location",
-        owned_source_path("diagnostics/flycheck_location.rs"),
-    )?;
+    source
+        .select(root())?
+        .mount_module("mod flycheck_location", "flycheck_location.rs")?;
     Ok(())
 }
 
@@ -863,6 +834,11 @@ fn patch_driver_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 
 fn patch_slow_tests(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     let slow_tests = Path::new("tests/slow-tests");
+    sources.edit(slow_tests.join("main.rs"), |source| {
+        source
+            .select(root())?
+            .mount_module("mod test_support", "test_support.rs")
+    })?;
     for name in ["main.rs", "ratoml.rs", "cli.rs", "flycheck.rs"] {
         sources.edit(slow_tests.join(name), |source| {
             source
@@ -887,24 +863,45 @@ fn patch_slow_tests(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
             .rename("_original_fixture_path")?;
         source
             .select(root())?
-            .mount_module("mod fixture_uri", owned_source_path("slow_tests_uri.rs"))?;
+            .mount_module("mod fixture_uri", "fixture_uri.rs")?;
         source
             .select(root())?
             .add_use("use self::fixture_uri::FixturePath;")
     })
 }
 
-fn write_slow_tests_wrapper(slow_tests: &Path) -> Result<(), Box<dyn Error>> {
-    let test_support = owned_source_path("slow_tests.rs");
-    let main_rs = slow_tests.join("main.rs");
-    let wrapper_rs = slow_tests.join("test-support.rs");
-    fs::write(
-        &wrapper_rs,
-        format!(
-            "extern crate ra_ap_rust_analyzer as rust_analyzer;\n#[path = {:?}]\nmod test_support;\ninclude!({:?});\n",
-            test_support.to_string_lossy().into_owned(),
-            main_rs.to_string_lossy().into_owned(),
-        ),
-    )?;
+// rust-analyzer's crates.io workflow rewrites its crate name in every Rust source file.
+fn restore_rust_analyzer_source(source_dir: &Path) -> Result<(), Box<dyn Error>> {
+    for entry in fs::read_dir(source_dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            restore_rust_analyzer_source(&path)?;
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let source = fs::read_to_string(&path)?;
+            let restored = source.replace("ra_ap_rust_analyzer", "rust_analyzer");
+            if restored != source {
+                fs::write(path, restored)?;
+            }
+        }
+    }
     Ok(())
+}
+
+fn crate_git_revision(generated: &Path) -> Result<Option<String>, Box<dyn Error>> {
+    let path = generated.join(".cargo_vcs_info.json");
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let info: serde_json::Value = serde_json::from_str(&source)?;
+    let revision = info
+        .get("git")
+        .and_then(|git| git.get("sha1"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or(".cargo_vcs_info.json does not contain git.sha1")?;
+    if revision.len() != 40 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!("invalid git.sha1 in .cargo_vcs_info.json: {revision}").into());
+    }
+    Ok(Some(revision.to_ascii_lowercase()))
 }

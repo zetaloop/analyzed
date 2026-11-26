@@ -31,10 +31,8 @@ use project_model::{
 };
 use vfs::{AbsPathBuf, Vfs, VfsPath};
 
-pub static RUST_ANALYZER_VERSION: LazyLock<String> = LazyLock::new(|| {
-    let commit = env!("ANALYZED_RA_COMMIT_HASH");
-    format!("{} {}", env!("ANALYZED_RA_RELEASE_VERSION"), &commit[..8])
-});
+pub static RUST_ANALYZER_VERSION: LazyLock<String> =
+    LazyLock::new(|| include_str!("upstream-version").to_owned());
 
 pub fn run_shared_rust_analyzer_lsp_session(
     connection: lsp_server::Connection,
