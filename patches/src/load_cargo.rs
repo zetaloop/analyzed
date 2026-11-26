@@ -1,16 +1,9 @@
-use analyzed_bridge as build_support;
-use r#override::{Source, item, root};
+use r#override::{Source, Sources, item, root};
 
-use std::{env, error::Error, path::PathBuf};
+use std::error::Error;
 
-const PACKAGE: &str = "ra_ap_load-cargo";
-const GENERATED_DIR: &str = "ra_ap_load_cargo_bridge";
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (mut sources, _) =
-        build_support::prepare_bridge_package(PACKAGE, GENERATED_DIR, &[], &["ide-db"])?;
+pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     sources.edit("src/lib.rs", patch_load_cargo_source)?;
-    println!("cargo:rerun-if-changed=build.rs");
     Ok(())
 }
 
@@ -24,7 +17,7 @@ fn patch_load_cargo_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     }
     source
         .select(root())?
-        .mount_module("mod workspace_load", owned_source_path("workspace_load.rs"))?;
+        .mount_module("mod workspace_load", "workspace_load.rs")?;
     for name in [
         "ProcMacroLoad",
         "ProcMacroLoadState",
@@ -49,10 +42,4 @@ fn patch_load_cargo_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         .select(item("_load_crate_graph_into_db"))?
         .add_attribute("#[allow(dead_code)]")?;
     Ok(())
-}
-
-fn owned_source_path(file_name: &str) -> PathBuf {
-    PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"))
-        .join("src")
-        .join(file_name)
 }

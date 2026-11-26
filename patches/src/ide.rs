@@ -1,38 +1,21 @@
-use analyzed_bridge as build_support;
-use r#override::{Source, item, root};
+use r#override::{Source, Sources, item, root};
 
-use std::{env, error::Error, path::PathBuf};
+use std::error::Error;
 
-const PACKAGE: &str = "ra_ap_ide";
-const GENERATED_DIR: &str = "ra_ap_ide_bridge";
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (mut sources, _) = build_support::prepare_bridge_package(
-        PACKAGE,
-        GENERATED_DIR,
-        &[],
-        &[
-            "ide-assists",
-            "ide-completion",
-            "ide-db",
-            "ide-diagnostics",
-            "ide-ssr",
-        ],
-    )?;
+pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     sources.edit("src/lib.rs", patch_ide_source)?;
     sources.edit("src/view_crate_graph.rs", patch_view_crate_graph_source)?;
     sources.edit(
         "src/syntax_highlighting/tests.rs",
         patch_syntax_highlighting_benches,
     )?;
-    println!("cargo:rerun-if-changed=build.rs");
     Ok(())
 }
 
 fn patch_ide_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     source
         .select(root())?
-        .mount_module("mod visibility", owned_source_path("visibility.rs"))?;
+        .mount_module("mod visibility", "visibility.rs")?;
     source
         .select(item("Analysis"))?
         .add_field("guard: Option<crate::visibility::AnalysisGuard>")?;
@@ -53,10 +36,7 @@ fn patch_view_crate_graph_source(source: &mut Source) -> Result<(), Box<dyn Erro
     Ok(())
 }
 
-// The upstream skip_slow_tests helper writes a cookie into the rust-analyzer
-// checkout when slow tests run, which resolves to the cargo registry source
-// cache for registry packages. The benchmark tests load bench_data from the
-// checkout, which the registry package does not contain.
+// These benchmarks load bench_data from the upstream repository.
 fn patch_syntax_highlighting_benches(source: &mut Source) -> Result<(), Box<dyn Error>> {
     for benchmark in [
         "benchmark_syntax_highlighting_long_struct",
@@ -68,10 +48,4 @@ fn patch_syntax_highlighting_benches(source: &mut Source) -> Result<(), Box<dyn 
             .add_attribute("#[ignore = \"bench_data not available in registry packages\"]")?;
     }
     Ok(())
-}
-
-fn owned_source_path(file_name: &str) -> PathBuf {
-    PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"))
-        .join("src")
-        .join(file_name)
 }

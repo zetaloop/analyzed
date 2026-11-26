@@ -1,7 +1,6 @@
 use std::{any::Any, fmt, panic::RefUnwindSafe, sync::Arc};
 
-use ide_db::{FileId, RootDatabase, base_db::Crate};
-use rustc_hash::FxHashSet;
+use ide_db::{FileId, FxHashSet, RootDatabase, base_db::Crate};
 
 use crate::{Analysis, AnalysisHost};
 

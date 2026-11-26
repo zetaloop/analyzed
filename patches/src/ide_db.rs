@@ -1,24 +1,18 @@
-use analyzed_bridge as build_support;
-use r#override::{Source, item, root};
+use r#override::{Source, Sources, item, root};
 
-use std::{env, error::Error, path::PathBuf};
+use std::error::Error;
 
-const PACKAGE: &str = "ra_ap_ide_db";
-const GENERATED_DIR: &str = "ra_ap_ide_db_bridge";
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (mut sources, _) = build_support::prepare_bridge_package(PACKAGE, GENERATED_DIR, &[], &[])?;
+pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     sources.edit("src/lib.rs", patch_ide_db_source)?;
     sources.edit("src/search.rs", patch_search_source)?;
     sources.edit("src/symbol_index.rs", patch_symbol_index_source)?;
-    println!("cargo:rerun-if-changed=build.rs");
     Ok(())
 }
 
 fn patch_ide_db_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     source
         .select(root())?
-        .mount_module("mod visibility", owned_source_path("visibility.rs"))?;
+        .mount_module("mod visibility", "visibility.rs")?;
     source
         .select(item("RootDatabase"))?
         .add_field("visible_files: Option<std::sync::Arc<rustc_hash::FxHashSet<vfs::FileId>>>")?;
@@ -58,18 +52,7 @@ fn patch_symbol_index_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
         .select(item("resolve_path_to_modules").call("source_root_crates"))?
         .redirect("crate::visibility::source_root_crates")?;
     source
-        .select(
-            item("world_symbols")
-                .call("search")
-                .argument("cb")
-                .closure(),
-        )?
-        .delegate("crate::visibility::visible_symbols", &["db"])?;
+        .select(item("world_symbols").call("search").argument("cb"))?
+        .wrap("crate::visibility::visible_symbols(db, _)")?;
     Ok(())
-}
-
-fn owned_source_path(file_name: &str) -> PathBuf {
-    PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"))
-        .join("src")
-        .join(file_name)
 }
