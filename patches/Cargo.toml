@@ -11,7 +11,7 @@ release = "v0.3.3081"
 tag = "2026-10-12"
 
 [dependencies]
-override = { version = "0.6", features = ["expand"] }
+override = "0.7"
 serde_json = "1.0.150"
 toml = { version = "1.2", features = ["preserve_order"] }
 ureq = "3.4.2"
