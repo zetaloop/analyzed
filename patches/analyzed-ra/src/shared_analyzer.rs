@@ -3805,6 +3805,7 @@ struct SharedWorld {
     base_crates: Vec<ide::Crate>,
     base_max_source_root: Option<u32>,
     session_overlays: BTreeMap<u64, ActiveSessionOverlay>,
+    free_overlay_files: BTreeMap<String, Vec<FileId>>,
     workspace_updates: BTreeMap<u64, WorkspaceUpdate>,
     input_generation: Arc<AtomicU64>,
     workspace_generation: u64,
@@ -3833,6 +3834,7 @@ impl SharedWorld {
             base_crates: Vec::new(),
             base_max_source_root: None,
             session_overlays: BTreeMap::new(),
+            free_overlay_files: BTreeMap::new(),
             workspace_updates: BTreeMap::new(),
             input_generation: Arc::new(AtomicU64::new(0)),
             workspace_generation: 0,
@@ -4777,7 +4779,12 @@ impl SharedWorld {
             .session_overlays
             .remove(&session_id)
             .into_iter()
-            .flat_map(|overlay| overlay.file_ids().collect::<Vec<_>>())
+            .flat_map(|overlay| {
+                overlay
+                    .files_by_path
+                    .into_iter()
+                    .map(|(key, file)| (key, file.overlay_file))
+            })
             .collect::<Vec<_>>();
         if old_files.is_empty() {
             return false;
@@ -5089,10 +5096,11 @@ impl SharedWorld {
             .remove(&session_id)
             .unwrap_or_default();
         let kept_keys = files.keys().cloned().collect::<BTreeSet<_>>();
-        let removed_file_ids = old_overlay
+        let removed = old_overlay
             .files_by_path
             .iter()
-            .filter_map(|(key, file)| (!kept_keys.contains(key)).then_some(file.overlay_file))
+            .filter(|(key, _)| !kept_keys.contains(*key))
+            .map(|(key, file)| (key.clone(), file.overlay_file))
             .collect::<Vec<_>>();
         let mut overlay = ActiveSessionOverlay {
             workspaces: workspaces.to_vec(),
@@ -5103,7 +5111,7 @@ impl SharedWorld {
             let old_file = old_overlay.files_by_path.get(&key);
             let overlay_file = old_file
                 .map(|file| file.overlay_file)
-                .unwrap_or_else(|| self.allocate_overlay_file_id());
+                .unwrap_or_else(|| self.allocate_overlay_file_id(&key));
             if old_file.is_some_and(|old| old.text != file.text) {
                 self.applied_overlay_files.remove(&overlay_file);
             }
@@ -5126,7 +5134,7 @@ impl SharedWorld {
         self.populate_overlay_crates(&mut overlay)?;
 
         self.session_overlays.insert(session_id, overlay);
-        self.rebuild_overlay_inputs(removed_file_ids.clone())?;
+        let removed_file_ids = self.rebuild_overlay_inputs(removed)?;
 
         Ok(SharedOverlaySync {
             changed: true,
@@ -5262,13 +5270,16 @@ impl SharedWorld {
         Ok(())
     }
 
-    fn rebuild_overlay_inputs(&mut self, removed_file_ids: Vec<FileId>) -> anyhow::Result<()> {
+    fn rebuild_overlay_inputs(
+        &mut self,
+        removed: Vec<(String, FileId)>,
+    ) -> anyhow::Result<Vec<FileId>> {
         let source_roots = self.overlay_source_roots()?;
         let mut change = ChangeWithProcMacros::default();
         change.set_crate_graph(self.overlay_crate_graph()?);
         self.apply_source_roots(source_roots);
         let db = self.host.raw_database_mut();
-        for file_id in removed_file_ids {
+        for &(_, file_id) in &removed {
             self.applied_overlay_files.remove(&file_id);
             let root = db.file_source_root(file_id).source_root_id(db);
             write_overlay_text(db, file_id, root, "");
@@ -5282,7 +5293,16 @@ impl SharedWorld {
             }
         }
         self.host.apply_change(change);
-        Ok(())
+        Ok(removed
+            .into_iter()
+            .map(|(key, file_id)| {
+                self.free_overlay_files
+                    .entry(key)
+                    .or_default()
+                    .push(file_id);
+                file_id
+            })
+            .collect())
     }
 
     fn recone_session_overlays(&mut self) -> anyhow::Result<()> {
@@ -5445,8 +5465,12 @@ impl SharedWorld {
         Ok(graph)
     }
 
-    fn allocate_overlay_file_id(&mut self) -> FileId {
-        allocate_shared_file_id()
+    fn allocate_overlay_file_id(&mut self, key: &str) -> FileId {
+        // Inlay hint resolve data can outlive an overlay and refers to the file by its raw ID.
+        self.free_overlay_files
+            .get_mut(key)
+            .and_then(Vec::pop)
+            .unwrap_or_else(allocate_shared_file_id)
     }
 
     fn refresh_base_inputs(&mut self) {

@@ -204,7 +204,7 @@ impl GlobalStateSnapshot {
     }
 
     pub(crate) fn file_version(&self, id: FileId) -> Option<i32> {
-        let path = self.file_id_to_file_path(id);
+        let path = self.shared.file_id_to_vfs_path(id)?;
         Some(self.mem_docs.get(&path)?.version)
     }
 
