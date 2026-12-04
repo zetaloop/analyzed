@@ -380,40 +380,27 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
             .select(item("GlobalState::new").record("GlobalState").field(field))?
             .remove()?;
     }
-    source
-        .select(item("GlobalState::new").body().region(
-            root().start(),
-            root().binding("cancellation_pool").before(),
-        ))?
-        .outputs(["loader", "task_pool", "fmt_pool"])
-        .extract(
-            "pub(crate) fn spawn_threads(config: &Config) -> (Handle<Box<dyn vfs::loader::Handle>, Receiver<vfs::loader::Message>>, Handle<TaskPool<Task>, Receiver<Task>>, Handle<TaskPool<Task>, Receiver<Task>>)",
-            &["&config"],
-        )?;
+    let constructor = item("GlobalState::new");
+    for binding in ["cancellation_pool", "last_gc_revision"] {
+        source
+            .select(constructor.clone().body().region(
+                root().binding(binding).before(),
+                root().binding(binding).after(),
+            ))?
+            .remove()?;
+    }
     source
         .select(
-            item("GlobalState::new")
-                .body()
-                .region(
-                    root().binding("deferred_task_queue").before(),
-                    root().binding("deferred_task_queue").after(),
-                )
-                .region(
-                    root().binding("sender").before(),
-                    root().record("DeferredTaskQueue").after(),
-                ),
+            constructor.clone().body().region(
+                root().binding("analysis_host").before(),
+                root()
+                    .if_expr()
+                    .has(root().condition().call("lru_query_capacities_config"))
+                    .after(),
+            ),
         )?
-        .extract("pub(crate) fn task_queue() -> DeferredTaskQueue", &[])?;
-    source
-        .select(item("GlobalState::new").body().region(
-            root().binding("this").before(),
-            root().end(),
-        ))?
-        .extract(
-            "pub(crate) fn initialize(sender: Sender<lsp_server::Message>, config: Config, shared: crate::shared_analyzer::SharedAnalyzerRuntime, loader: Handle<Box<dyn vfs::loader::Handle>, Receiver<vfs::loader::Message>>, task_pool: Handle<TaskPool<Task>, Receiver<Task>>, fmt_pool: Handle<TaskPool<Task>, Receiver<Task>>, deferred_task_queue: DeferredTaskQueue, (flycheck_sender, flycheck_receiver): (Sender<FlycheckMessage>, Receiver<FlycheckMessage>), (test_run_sender, test_run_receiver): (Sender<CargoTestMessage>, Receiver<CargoTestMessage>), (discover_sender, discover_receiver): (Sender<discover::DiscoverProjectMessage>, Receiver<discover::DiscoverProjectMessage>)) -> GlobalState",
-            &["sender", "config", "shared", "loader", "task_pool", "fmt_pool", "deferred_task_queue", "(flycheck_sender, flycheck_receiver)", "(test_run_sender, test_run_receiver)", "(discover_sender, discover_receiver)"],
-        )?;
-    source.select(item("GlobalState::new"))?.remove()?;
+        .remove()?;
+    source.select(constructor)?.rename("initialize")?;
     source
         .select(
             item("GlobalState::snapshot")
