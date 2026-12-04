@@ -99,12 +99,12 @@ struct SharedAnalyzerWorldEntry {
 struct SharedBaseFileIds(Mutex<BTreeMap<String, FileId>>);
 
 impl SharedBaseFileIds {
-    fn resolve(&self, path: &VfsPath) -> FileId {
+    fn resolve(&self, key: String) -> FileId {
         *self
             .0
             .lock()
             .expect("shared base file ID map is poisoned")
-            .entry(path_key(path))
+            .entry(key)
             .or_insert_with(allocate_shared_file_id)
     }
 }
@@ -2874,26 +2874,26 @@ impl SharedAnalyzerRuntime {
     }
 
     pub(crate) fn vfs_path_to_file_id(&self, path: &VfsPath) -> anyhow::Result<Option<FileId>> {
-        let path = normalize_vfs_path(path);
+        let key = path_key(path);
         Ok(self
             .session
             .file_mappings
             .lock()
             .expect("shared analyzer file mappings mutex poisoned")
-            .file_id(&path))
+            .file_id(&key))
     }
 
     pub(crate) fn base_vfs_path_to_file_id(
         &self,
         path: &VfsPath,
     ) -> anyhow::Result<Option<FileId>> {
-        let path = normalize_vfs_path(path);
+        let key = path_key(path);
         Ok(self
             .session
             .file_mappings
             .lock()
             .expect("shared analyzer file mappings mutex poisoned")
-            .base_file_id(&path))
+            .base_file_id(&key))
     }
 
     pub(crate) fn file_id_to_url(&self, file_id: FileId) -> Option<Uri> {
@@ -3056,7 +3056,7 @@ impl SharedAnalyzerRuntime {
                     self.refresh_session_cache(&world);
                     return Ok(SharedOverlaySync::default());
                 }
-                PreparedSessionOverlay::Rebuild(Vec::new())
+                PreparedSessionOverlay::Rebuild(BTreeMap::new())
             } else if !force_rebuild
                 && world.can_update_session_overlay(
                     self.session_id(),
@@ -3246,17 +3246,14 @@ impl SharedFileMappings {
             .map(|(_, endings)| endings.get(&id).copied().unwrap_or(LineEndings::Unix))
     }
 
-    fn file_id(&self, path: &VfsPath) -> Option<FileId> {
-        let key = path_key(path);
-        self.layers()
-            .find_map(|(files, _)| files.file_ids_by_path.get(&key).copied())
+    fn file_id(&self, key: &str) -> Option<FileId> {
+        self.layers().find_map(|(files, _)| files.file_id(key))
     }
 
-    fn base_file_id(&self, path: &VfsPath) -> Option<FileId> {
-        let key = path_key(path);
+    fn base_file_id(&self, key: &str) -> Option<FileId> {
         self.workspaces
             .iter()
-            .find_map(|(files, _)| files.file_ids_by_path.get(&key).copied())
+            .find_map(|(files, _)| files.file_id(key))
     }
 
     fn path(&self, id: FileId) -> Option<VfsPath> {
@@ -3348,7 +3345,7 @@ struct PreparedOverlayFile {
 
 enum PreparedSessionOverlay {
     Update(Vec<(VfsPath, String, LineEndings)>),
-    Rebuild(Vec<PreparedOverlayFile>),
+    Rebuild(BTreeMap<String, PreparedOverlayFile>),
 }
 
 #[derive(Clone, Debug)]
@@ -3380,38 +3377,28 @@ struct LoadedWorkspaceInput {
 #[derive(Clone, Debug)]
 struct LoadedWorkspaceFile {
     path: VfsPath,
+    key: Arc<str>,
     exists: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 struct LoadedWorkspaceFiles {
     files_by_id: BTreeMap<FileId, LoadedWorkspaceFile>,
-    file_ids_by_path: BTreeMap<String, FileId>,
+    file_ids_by_path: BTreeMap<Arc<str>, FileId>,
 }
 
 impl LoadedWorkspaceFiles {
     fn from_vfs(vfs: &Vfs, file_id_map: &FxHashMap<FileId, FileId>) -> Self {
-        let mut files_by_id = BTreeMap::new();
-        let mut file_ids_by_path = BTreeMap::new();
+        let mut files = Self::default();
 
         for (old_file_id, path) in vfs.iter() {
             let Some(&file_id) = file_id_map.get(&old_file_id) else {
                 continue;
             };
-            files_by_id.insert(
-                file_id,
-                LoadedWorkspaceFile {
-                    path: path.clone(),
-                    exists: vfs.exists(old_file_id),
-                },
-            );
-            file_ids_by_path.insert(path_key(path), file_id);
+            files.insert(file_id, path_key(path).into(), path.clone(), true);
         }
 
-        Self {
-            files_by_id,
-            file_ids_by_path,
-        }
+        files
     }
 
     fn iter(&self) -> impl Iterator<Item = (FileId, &VfsPath)> {
@@ -3420,10 +3407,10 @@ impl LoadedWorkspaceFiles {
             .map(|(&file_id, file)| (file_id, &file.path))
     }
 
-    fn insert(&mut self, file_id: FileId, path: VfsPath, exists: bool) {
-        self.file_ids_by_path.insert(path_key(&path), file_id);
+    fn insert(&mut self, file_id: FileId, key: Arc<str>, path: VfsPath, exists: bool) {
+        self.file_ids_by_path.insert(key.clone(), file_id);
         self.files_by_id
-            .insert(file_id, LoadedWorkspaceFile { path, exists });
+            .insert(file_id, LoadedWorkspaceFile { path, key, exists });
     }
 
     fn set_exists(&mut self, file_id: FileId, exists: bool) {
@@ -3432,11 +3419,8 @@ impl LoadedWorkspaceFiles {
         }
     }
 
-    fn file_id(&self, path: &VfsPath) -> Option<(FileId, ())> {
-        self.file_ids_by_path
-            .get(&path_key(path))
-            .copied()
-            .map(|file_id| (file_id, ()))
+    fn file_id(&self, key: &str) -> Option<FileId> {
+        self.file_ids_by_path.get(key).copied()
     }
 
     fn exists(&self, file_id: FileId) -> bool {
@@ -3499,6 +3483,7 @@ impl SharedProcMacroPools {
 
 struct LoadedWorkspace {
     summary: WorkspaceSummary,
+    root_path: String,
     workspace: ProjectWorkspace,
     input: LoadedWorkspaceInput,
     _vfs: Arc<LoadedWorkspaceFiles>,
@@ -3656,8 +3641,7 @@ impl BuildDataSnapshot {
                     &mut |path| {
                         snapshot
                             .files
-                            .file_id(&VfsPath::from(path.to_path_buf()))
-                            .map(|(file_id, _)| file_id)
+                            .file_id(&path_key(&VfsPath::from(path.to_path_buf())))
                     },
                     &config.cargo_config.extra_env,
                 );
@@ -4274,7 +4258,7 @@ impl SharedWorld {
             &config.load.key.ignored_proc_macros,
             proc_macro_server,
             proc_macro_state,
-            |_, path| base_file_ids.resolve(path),
+            |_, path| base_file_ids.resolve(path_key(path)),
         )?;
         let files = loaded.vfs.iter().count();
         let line_endings = loaded
@@ -4428,6 +4412,9 @@ impl SharedWorld {
         (
             LoadedWorkspace {
                 summary: loaded.summary,
+                root_path: path_key(&VfsPath::from(
+                    loaded.workspace.workspace_root().to_path_buf(),
+                )),
                 workspace: loaded.workspace,
                 input: LoadedWorkspaceInput {
                     source_roots: loaded.loaded.source_roots,
@@ -4455,9 +4442,9 @@ impl SharedWorld {
     ) {
         let files = Arc::make_mut(&mut workspace._vfs);
         let line_endings = Arc::make_mut(&mut workspace.line_endings);
-        for (file_id, path) in old_files.iter() {
-            if files.file_id(path).is_none() {
-                files.insert(file_id, path.clone(), old_files.exists(file_id));
+        for (&file_id, file) in &old_files.files_by_id {
+            if !files.contains_file(file_id) {
+                files.insert(file_id, file.key.clone(), file.path.clone(), file.exists);
                 if let Some(&endings) = old_line_endings.get(&file_id) {
                     line_endings.insert(file_id, endings);
                 }
@@ -4529,12 +4516,11 @@ impl SharedWorld {
         for file in files {
             let path = &file.path;
             let normalized_path = normalize_vfs_path(path);
-            let file_key = path_key(&normalized_path);
+            let file_key = normalized_path.to_string();
             let file_id = self
                 .loaded_workspaces
                 .iter()
-                .find_map(|workspace| workspace._vfs.file_id(&normalized_path))
-                .map(|(file_id, _)| file_id);
+                .find_map(|workspace| workspace._vfs.file_id(&file_key));
             let mut workspace_indexes = self
                 .loaded_workspaces
                 .iter()
@@ -4547,28 +4533,28 @@ impl SharedWorld {
                                 &normalized_path,
                             )
                             .is_some();
-                    let workspace_root = path_key(&VfsPath::from(
-                        workspace.workspace.workspace_root().to_path_buf(),
-                    ));
                     let in_view_root = workspaces.contains(&index)
-                        && common_path_prefix_len(&file_key, &workspace_root)
-                            == workspace_root.len();
-                    (workspace._vfs.file_id(&normalized_path).is_some()
-                        || classified
-                        || in_view_root)
+                        && common_path_prefix_len(&file_key, &workspace.root_path)
+                            == workspace.root_path.len();
+                    (workspace._vfs.file_id(&file_key).is_some() || classified || in_view_root)
                         .then_some(index)
                 })
                 .collect::<Vec<_>>();
             if workspace_indexes.is_empty() {
                 continue;
             }
-            let file_id = file_id.unwrap_or_else(|| self.base_file_ids.resolve(&normalized_path));
+            let file_id = file_id.unwrap_or_else(|| self.base_file_ids.resolve(file_key.clone()));
 
             for index in workspace_indexes.drain(..) {
                 let workspace = &mut self.loaded_workspaces[index];
                 let files = Arc::make_mut(&mut workspace._vfs);
                 if !files.contains_file(file_id) {
-                    files.insert(file_id, path.clone(), file.exists);
+                    files.insert(
+                        file_id,
+                        Arc::from(file_key.as_str()),
+                        path.clone(),
+                        file.exists,
+                    );
                 } else {
                     files.set_exists(file_id, file.exists);
                 }
@@ -4861,7 +4847,7 @@ impl SharedWorld {
             return Some((source_root_id, source_root.is_library));
         }
 
-        let path = path_key(&normalized_path);
+        let path = normalized_path.to_string();
         let mut best = None::<(usize, SourceRootId, bool)>;
         for workspace in self.loaded_workspaces_in(workspaces) {
             let Some(is_library) =
@@ -4871,8 +4857,8 @@ impl SharedWorld {
             else {
                 continue;
             };
-            for (file_id, file_path) in workspace._vfs.iter() {
-                if !workspace._vfs.exists(file_id) {
+            for (&file_id, file) in &workspace._vfs.files_by_id {
+                if !file.exists {
                     continue;
                 }
                 let db = self.host.raw_database();
@@ -4881,7 +4867,7 @@ impl SharedWorld {
                 if source_root.is_library != is_library {
                     continue;
                 }
-                let len = common_path_prefix_len(&path, &path_key(file_path));
+                let len = common_path_prefix_len(&path, &file.key);
                 if len == 0 {
                     continue;
                 }
@@ -4911,11 +4897,9 @@ impl SharedWorld {
         overlay.workspaces == workspaces
             && overlay.open_files.len() == files.len()
             && !overlay.open_files.is_empty()
-            && files.iter().all(|(path, _, _)| {
-                overlay
-                    .open_files
-                    .contains(&path_key(&normalize_vfs_path(path)))
-            })
+            && files
+                .iter()
+                .all(|(path, _, _)| overlay.open_files.contains(&path_key(path)))
     }
 
     fn update_session_overlay(
@@ -4930,7 +4914,7 @@ impl SharedWorld {
         let mut change = ChangeWithProcMacros::default();
         let mut changed = false;
         for (path, text, line_endings) in files {
-            let key = path_key(&normalize_vfs_path(&path));
+            let key = path_key(&path);
             let file = overlay
                 .files_by_path
                 .get_mut(&key)
@@ -4959,10 +4943,10 @@ impl SharedWorld {
         &self,
         session_id: u64,
         workspaces: &[usize],
-        files: &[PreparedOverlayFile],
+        files: &BTreeMap<String, PreparedOverlayFile>,
     ) -> bool {
         let db = self.host.raw_database();
-        let overlay_needed = files.iter().filter(|file| file.is_open).any(|file| {
+        let overlay_needed = files.values().filter(|file| file.is_open).any(|file| {
             file.base_file.is_none_or(|base_file| {
                 db.file_text(base_file).text(db) != &file.text
                     || self.base_line_endings(workspaces, base_file) != Some(file.line_endings)
@@ -4973,7 +4957,7 @@ impl SharedWorld {
             return old_overlay.is_some_and(|overlay| !overlay.files_by_path.is_empty());
         }
 
-        let expected_open_files = files.iter().filter(|file| file.is_open).count();
+        let expected_open_files = files.values().filter(|file| file.is_open).count();
         let Some(old_overlay) = old_overlay else {
             return true;
         };
@@ -4983,16 +4967,15 @@ impl SharedWorld {
             return true;
         }
 
-        files.iter().any(|file| {
-            let key = path_key(&file.path);
-            let active_changed = old_overlay.files_by_path.get(&key).is_none_or(|active| {
+        files.iter().any(|(key, file)| {
+            let active_changed = old_overlay.files_by_path.get(key).is_none_or(|active| {
                 active.text != file.text
                     || active.line_endings != file.line_endings
                     || active.path != file.path
                     || active.display_path != file.display_path
                     || active.base_source_root != file.base_source_root
             });
-            let open_changed = old_overlay.open_files.contains(&key) != file.is_open;
+            let open_changed = old_overlay.open_files.contains(key) != file.is_open;
             active_changed || open_changed
         })
     }
@@ -5001,7 +4984,7 @@ impl SharedWorld {
         &mut self,
         session_id: u64,
         workspaces: &[usize],
-        files: Vec<PreparedOverlayFile>,
+        files: BTreeMap<String, PreparedOverlayFile>,
         force_rebuild: bool,
     ) -> anyhow::Result<SharedOverlaySync> {
         if !force_rebuild && !self.session_overlay_changed(session_id, workspaces, &files) {
@@ -5009,7 +4992,7 @@ impl SharedWorld {
         }
 
         let db = self.host.raw_database();
-        let overlay_needed = files.iter().filter(|file| file.is_open).any(|file| {
+        let overlay_needed = files.values().filter(|file| file.is_open).any(|file| {
             file.base_file.is_none_or(|base_file| {
                 db.file_text(base_file).text(db) != &file.text
                     || self.base_line_endings(workspaces, base_file) != Some(file.line_endings)
@@ -5017,9 +5000,6 @@ impl SharedWorld {
         });
         let files = if overlay_needed {
             files
-                .into_iter()
-                .map(|file| (path_key(&file.path), file))
-                .collect::<BTreeMap<_, _>>()
         } else {
             BTreeMap::new()
         };
@@ -5028,11 +5008,10 @@ impl SharedWorld {
             .session_overlays
             .remove(&session_id)
             .unwrap_or_default();
-        let kept_keys = files.keys().cloned().collect::<BTreeSet<_>>();
         let removed = old_overlay
             .files_by_path
             .iter()
-            .filter(|(key, _)| !kept_keys.contains(*key))
+            .filter(|(key, _)| !files.contains_key(*key))
             .map(|(key, file)| (key.clone(), file.overlay_file))
             .collect::<Vec<_>>();
         let mut overlay = ActiveSessionOverlay {
@@ -5052,13 +5031,11 @@ impl SharedWorld {
                 overlay.open_files.insert(key.clone());
             }
             let paths = Arc::make_mut(&mut overlay.layer.0);
-            paths.file_ids_by_path.insert(key.clone(), overlay_file);
-            paths.files_by_id.insert(
+            paths.insert(
                 overlay_file,
-                LoadedWorkspaceFile {
-                    path: file.display_path.clone(),
-                    exists: true,
-                },
+                Arc::from(key.as_str()),
+                file.display_path.clone(),
+                true,
             );
             Arc::make_mut(&mut overlay.layer.1).insert(overlay_file, file.line_endings);
             overlay.files_by_path.insert(
@@ -5088,38 +5065,39 @@ impl SharedWorld {
         &self,
         workspaces: &[usize],
         files: Vec<(VfsPath, String, LineEndings)>,
-    ) -> anyhow::Result<Vec<PreparedOverlayFile>> {
+    ) -> anyhow::Result<BTreeMap<String, PreparedOverlayFile>> {
         let open_files = files
             .into_iter()
             .map(|(path, text, line_endings)| {
                 let source_path = normalize_vfs_path(&path);
-                (path_key(&source_path), (path, text, line_endings))
+                (
+                    source_path.to_string(),
+                    (source_path, path, text, line_endings),
+                )
             })
             .collect::<BTreeMap<_, _>>();
         let mut required_files = BTreeMap::<String, (Option<FileId>, SourceRootId, VfsPath)>::new();
         let db = self.host.raw_database();
         let view_workspaces = self.loaded_workspaces_in(workspaces).collect::<Vec<_>>();
 
-        for (path, _, _) in open_files.values() {
-            let source_path = normalize_vfs_path(path);
+        for (key, (source_path, _, _, _)) in &open_files {
             let base_file = self
-                .base_file(workspaces, &source_path)
+                .base_file(workspaces, source_path)
                 .filter(|&file_id| self.base_file_exists(workspaces, file_id));
             let base_source_root = match base_file {
                 Some(base_file) => self.source_root_for_file(base_file)?,
                 None => {
-                    let Some((source_root, _)) =
-                        self.source_root_for_path(workspaces, &source_path)
+                    let Some((source_root, _)) = self.source_root_for_path(workspaces, source_path)
                     else {
                         continue;
                     };
                     source_root
                 }
             };
-            required_files.entry(path_key(&source_path)).or_insert((
+            required_files.entry(key.clone()).or_insert((
                 base_file,
                 base_source_root,
-                source_path,
+                source_path.clone(),
             ));
 
             let seed_crates = self.base_crates.iter().copied().filter(|krate| {
@@ -5142,28 +5120,33 @@ impl SharedWorld {
                         let Some(path) = source_root.path_for_file(&file_id).cloned() else {
                             continue;
                         };
-                        required_files.entry(path_key(&path)).or_insert((
-                            Some(file_id),
-                            source_root_id,
-                            path,
-                        ));
+                        let key = view_workspaces
+                            .iter()
+                            .find_map(|workspace| workspace._vfs.files_by_id.get(&file_id))
+                            .map_or_else(|| path_key(&path), |file| file.key.to_string());
+                        required_files
+                            .entry(key)
+                            .or_insert((Some(file_id), source_root_id, path));
                     }
                 }
             }
         }
 
-        let mut prepared = Vec::new();
+        let mut prepared = BTreeMap::new();
         for (key, (base_file, base_source_root, path)) in required_files {
-            if let Some((display_path, text, line_endings)) = open_files.get(&key) {
-                prepared.push(PreparedOverlayFile {
-                    base_file,
-                    base_source_root,
-                    path,
-                    display_path: display_path.clone(),
-                    text: triomphe::Arc::from(text.as_str()),
-                    line_endings: *line_endings,
-                    is_open: true,
-                });
+            if let Some((_, display_path, text, line_endings)) = open_files.get(&key) {
+                prepared.insert(
+                    key,
+                    PreparedOverlayFile {
+                        base_file,
+                        base_source_root,
+                        path,
+                        display_path: display_path.clone(),
+                        text: triomphe::Arc::from(text.as_str()),
+                        line_endings: *line_endings,
+                        is_open: true,
+                    },
+                );
                 continue;
             }
 
@@ -5174,15 +5157,18 @@ impl SharedWorld {
             let line_endings = self
                 .base_line_endings(workspaces, base_file)
                 .unwrap_or(LineEndings::Unix);
-            prepared.push(PreparedOverlayFile {
-                base_file: Some(base_file),
-                base_source_root,
-                path: path.clone(),
-                display_path: path,
-                text,
-                line_endings,
-                is_open: false,
-            });
+            prepared.insert(
+                key,
+                PreparedOverlayFile {
+                    base_file: Some(base_file),
+                    base_source_root,
+                    path: path.clone(),
+                    display_path: path,
+                    text,
+                    line_endings,
+                    is_open: false,
+                },
+            );
         }
 
         Ok(prepared)
@@ -5493,8 +5479,9 @@ impl SharedWorld {
     }
 
     fn base_file(&self, workspaces: &[usize], path: &VfsPath) -> Option<FileId> {
+        let key = path.to_string();
         self.loaded_workspaces_in(workspaces)
-            .find_map(|workspace| workspace._vfs.file_id(path).map(|(file_id, _)| file_id))
+            .find_map(|workspace| workspace._vfs.file_id(&key))
     }
 
     fn base_file_exists(&self, workspaces: &[usize], file_id: FileId) -> bool {
