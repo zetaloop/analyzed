@@ -3218,10 +3218,13 @@ struct SharedLineEndings {
 impl SharedLineEndings {
     fn get(&self, file_id: FileId) -> Option<LineEndings> {
         for (files, line_endings) in &self.workspaces {
-            if files.exists(file_id)
-                && let Some(line_endings) = line_endings.get(&file_id)
-            {
-                return Some(*line_endings);
+            if files.exists(file_id) {
+                return Some(
+                    line_endings
+                        .get(&file_id)
+                        .copied()
+                        .unwrap_or(LineEndings::Unix),
+                );
             }
         }
 

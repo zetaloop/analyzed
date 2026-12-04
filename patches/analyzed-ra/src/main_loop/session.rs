@@ -53,23 +53,19 @@ impl crate::global_state::GlobalState {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let (vfs, line_endings_map) = &mut *guard;
+            let vfs = &guard.0;
 
             for file in changed_files.into_values() {
                 let vfs_path = vfs.file_path(file.file_id).clone();
                 let file_kind = file.kind();
                 let file_exists = file.exists();
                 let file_is_created_or_deleted = file.is_created_or_deleted();
-                let text = match file.change {
+                let (text, line_endings) = match file.change {
                     vfs::Change::Create(vfs::FileContents::Text { text, line_endings }, _)
                     | vfs::Change::Modify(vfs::FileContents::Text { text, line_endings }, _) => {
-                        line_endings_map.insert(file.file_id, line_endings);
-                        Some(text)
+                        (Some(text), Some(line_endings))
                     }
-                    _ => {
-                        line_endings_map.remove(&file.file_id);
-                        None
-                    }
+                    _ => (None, None),
                 };
 
                 if let Some(("rust-analyzer", Some("toml"))) = vfs_path.name_and_extension() {
@@ -103,7 +99,7 @@ impl crate::global_state::GlobalState {
                 {
                     base_file_changes.push(SharedBaseFileChange {
                         path: vfs_path,
-                        line_endings: vfs.line_endings(file.file_id),
+                        line_endings,
                         exists: file_exists,
                         text,
                     });
