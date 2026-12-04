@@ -631,7 +631,6 @@ impl GlobalState {
         let cancellation_time = self.finish_loading_crate_graph();
         if !initial_build
             && self.config.expand_proc_macros()
-            && self.shared.proc_macros_pending()
             && !self.fetch_proc_macros_queue.op_in_progress()
         {
             self.fetch_proc_macros_queue
