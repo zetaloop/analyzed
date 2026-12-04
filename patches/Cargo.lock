@@ -934,23 +934,23 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "override"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "adf7c7f686a46ed853bf4862b972a62eed65c70413d4c5c51d1ffa2b4880cb55"
+checksum = "270a6e11e73f6656c9e02caec8eb734ad26a83f5192faed036651a0b999d242b"
 dependencies = [
  "cargo-config2",
  "cargo_metadata",
  "flate2",
  "override-base-db",
- "override-format",
+ "override-cfg",
+ "override-hir",
  "override-hir-def",
  "override-hir-expand",
- "override-mbe",
+ "override-hir-ty",
  "override-parser",
  "override-span",
  "override-syntax",
  "override-syntax-bridge",
- "override-tt",
  "salsa",
  "serde",
  "serde_json",
@@ -963,9 +963,9 @@ dependencies = [
 
 [[package]]
 name = "override-base-db"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88ef832e04b2581269757067fb69c57e10e254fe94cb1d4fb42eb56b088e15a3"
+checksum = "5d822d9e69b15384f362b0770e872b07fb84ee23da622afb3bd37fe2b5df93f0"
 dependencies = [
  "dashmap",
  "indexmap",
@@ -973,8 +973,8 @@ dependencies = [
  "override-cfg",
  "override-span",
  "override-syntax",
- "ra_ap_intern 0.0.363",
- "ra_ap_vfs 0.0.363",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_vfs 0.0.369",
  "rustc-hash 2.1.3",
  "salsa",
  "semver",
@@ -984,32 +984,61 @@ dependencies = [
 
 [[package]]
 name = "override-cfg"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cebba08218cbd923f4abab7ca0236019bf0e749a07e667f4e6ac6a0d7021190e"
+checksum = "8bbbe2b1ed4194aa3fb2c46d6a4a61adead5acc1ef95afb6a43bf832170cf3e4"
 dependencies = [
  "override-syntax",
  "override-tt",
- "ra_ap_intern 0.0.363",
+ "ra_ap_intern 0.0.369",
  "rustc-hash 2.1.3",
  "tracing",
 ]
 
 [[package]]
 name = "override-format"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3dee05067b410c153163ff91814056edd288c8e797025c70cd19fe7835c45f6b"
+checksum = "92f69ec6db5cf034eb39282e0bf6a1c5bf0c7baa600e5fea51441aa444951152"
 dependencies = [
  "override-lexer",
  "rustc-literal-escaper 0.0.8",
 ]
 
 [[package]]
-name = "override-hir-def"
-version = "0.6.0"
+name = "override-hir"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d78284f2a201a2e5523209c64b7e9f4978aa458b8ba43a6dab87c0f9f09a3933"
+checksum = "b3e3d1158979e6d5eed970741e8482772fab2f5a547d9c4a10bffeb30dd5c6bc"
+dependencies = [
+ "arrayvec",
+ "either",
+ "itertools",
+ "la-arena",
+ "override-base-db",
+ "override-cfg",
+ "override-hir-def",
+ "override-hir-expand",
+ "override-hir-ide",
+ "override-span",
+ "override-syntax",
+ "override-tt",
+ "ra-ap-rustc_type_ir",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
+ "rustc-hash 2.1.3",
+ "salsa",
+ "serde_json",
+ "smallvec",
+ "tracing",
+ "triomphe",
+]
+
+[[package]]
+name = "override-hir-def"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "755deefe3b1212cb658b054b0f3cb34c7864a85790506c9b16c2436a3cd2fc3a"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1030,8 +1059,8 @@ dependencies = [
  "override-tt",
  "ra-ap-rustc_abi",
  "ra-ap-rustc_type_ir",
- "ra_ap_intern 0.0.363",
- "ra_ap_stdx 0.0.363",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "rustc_apfloat",
  "salsa",
@@ -1043,9 +1072,9 @@ dependencies = [
 
 [[package]]
 name = "override-hir-expand"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99477e695acfa47f1e7d4ddd615e56cbfd1dc4ac689a187b8c8206b7a488e327"
+checksum = "cbf12cf6434f7449bfa6e85bcfe70e37bce8348cab4c4280e2cc3a889d0420a0"
 dependencies = [
  "cov-mark",
  "either",
@@ -1058,8 +1087,8 @@ dependencies = [
  "override-syntax",
  "override-syntax-bridge",
  "override-tt",
- "ra_ap_intern 0.0.363",
- "ra_ap_stdx 0.0.363",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "salsa",
  "smallvec",
@@ -1069,19 +1098,93 @@ dependencies = [
 ]
 
 [[package]]
-name = "override-lexer"
-version = "0.6.0"
+name = "override-hir-ide"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5060aac1bdd1212de845f3432a95427041b3672fc3cdcb4bfb69426f84fe17b5"
+checksum = "b707ae753c4f0a8307c348564b0efd70ba7443f5960365f63259ad61c6249fd6"
+dependencies = [
+ "cov-mark",
+ "either",
+ "itertools",
+ "la-arena",
+ "override-base-db",
+ "override-hir-def",
+ "override-hir-expand",
+ "override-hir-ty",
+ "override-span",
+ "override-syntax",
+ "ra-ap-rustc_abi",
+ "ra-ap-rustc_ast_ir",
+ "ra-ap-rustc_pattern_analysis",
+ "ra-ap-rustc_type_ir",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_macros 0.0.369",
+ "ra_ap_stdx 0.0.369",
+ "rustc-hash 2.1.3",
+ "rustc_apfloat",
+ "salsa",
+ "smallvec",
+ "tracing",
+ "triomphe",
+ "typed-arena",
+]
+
+[[package]]
+name = "override-hir-ty"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b562864c97caa9068832a890b6d3560313aa782b4a316cc186fd41e2db826b53"
+dependencies = [
+ "arrayvec",
+ "bitflags",
+ "cov-mark",
+ "either",
+ "ena",
+ "indexmap",
+ "itertools",
+ "la-arena",
+ "oorandom",
+ "override-base-db",
+ "override-hir-def",
+ "override-hir-expand",
+ "override-span",
+ "override-syntax",
+ "petgraph",
+ "ra-ap-rustc_abi",
+ "ra-ap-rustc_ast_ir",
+ "ra-ap-rustc_index",
+ "ra-ap-rustc_next_trait_solver",
+ "ra-ap-rustc_type_ir",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_macros 0.0.369",
+ "ra_ap_stdx 0.0.369",
+ "rustc-hash 2.1.3",
+ "rustc_apfloat",
+ "salsa",
+ "serde",
+ "serde_derive",
+ "smallvec",
+ "thin-vec",
+ "tracing",
+ "tracing-subscriber",
+ "tracing-tree",
+ "triomphe",
+]
+
+[[package]]
+name = "override-lexer"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d521618992dc07f5c8793d71eeb681bee099ae79317c73da9646c11f799ae7aa"
 dependencies = [
  "memchr",
 ]
 
 [[package]]
 name = "override-mbe"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3501b7bf8e16485fce9ca87e54cc43dfc35a96b6e6179d9e13d28ea5cad879a2"
+checksum = "32d9af4ffb1a024f7812576b935e81883989fd9653ae2781987a00c5ffe969af"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1091,8 +1194,8 @@ dependencies = [
  "override-span",
  "override-syntax-bridge",
  "override-tt",
- "ra_ap_intern 0.0.363",
- "ra_ap_stdx 0.0.363",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "salsa",
  "smallvec",
@@ -1100,13 +1203,14 @@ dependencies = [
 
 [[package]]
 name = "override-parser"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6f27d2361eb1d26050f1f7796ad7a95f18e7c1dd5f70edbd2f28331073ce043"
+checksum = "0b1092d5f6234ac04e15d97d0d70f05245c1688e9f11e7ea092c8e1b897a896e"
 dependencies = [
  "drop_bomb",
  "override-lexer",
- "ra_ap_edition 0.0.363",
+ "ra_ap_edition 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-literal-escaper 0.0.8",
  "tracing",
  "winnow 0.7.15",
@@ -1114,15 +1218,15 @@ dependencies = [
 
 [[package]]
 name = "override-span"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0880ebac84e02a3db27a40b3ad487cfd59c959767863c9b660dc0bc61162f38e"
+checksum = "0ef8901dece10e2f1c2aa0002a48ec2cbbf7a838167409d4f234ba48b4cc7a43"
 dependencies = [
  "hashbrown 0.17.2",
  "la-arena",
  "override-syntax",
- "ra_ap_stdx 0.0.363",
- "ra_ap_vfs 0.0.363",
+ "ra_ap_stdx 0.0.369",
+ "ra_ap_vfs 0.0.369",
  "rustc-hash 2.1.3",
  "salsa",
  "text-size",
@@ -1130,15 +1234,15 @@ dependencies = [
 
 [[package]]
 name = "override-syntax"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "525f1c0b7656dce8693969a3c0306feb2449e85a9bb02813eb10878f6fb1e610"
+checksum = "1b2d179c2765270bdb97e142ae9a25a55dfec0eb2f07d2e00006fb4941696096"
 dependencies = [
  "either",
  "itertools",
  "override-lexer",
  "override-parser",
- "ra_ap_stdx 0.0.363",
+ "ra_ap_stdx 0.0.369",
  "rowan 0.18.0-alpha.2",
  "rustc-hash 2.1.3",
  "rustc-literal-escaper 0.0.8",
@@ -1150,30 +1254,30 @@ dependencies = [
 
 [[package]]
 name = "override-syntax-bridge"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "255ff1df1a6575ea302a9637c090a2f16da0df06f7264186aa846b401feea267"
+checksum = "a4f5cb6208ce8e9ad9cf470f18adfc76a17e4c5c531fa6795fbe59c2c34fe5b9"
 dependencies = [
  "override-parser",
  "override-span",
  "override-syntax",
  "override-tt",
- "ra_ap_intern 0.0.363",
- "ra_ap_stdx 0.0.363",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
 ]
 
 [[package]]
 name = "override-tt"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15799053349dab44d80be64c6c21df4c184805f8dc4dd650ed998b7e51bf755d"
+checksum = "504aa18cd48ef344f7e3beacf6d5af1162374ef42511b8812cb81ac73ee0e71f"
 dependencies = [
  "arrayvec",
  "override-lexer",
  "override-span",
- "ra_ap_intern 0.0.363",
- "ra_ap_stdx 0.0.363",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "text-size",
 ]
@@ -1537,9 +1641,9 @@ checksum = "1e95437d4702879e3851c80580524f36025589b3eeaec3f7798cdf88671c130b"
 
 [[package]]
 name = "ra_ap_edition"
-version = "0.0.363"
+version = "0.0.369"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "537f158d48e45e27fc96049b4474f08f4f2a43f314e3a94358ae848cdf4506a4"
+checksum = "024e5c70d30ccc1b1ac0dda84813d3b1828e1ae97629d7b680bf8461fe3e4281"
 
 [[package]]
 name = "ra_ap_hir"
@@ -1659,7 +1763,7 @@ dependencies = [
  "ra_ap_hir_def",
  "ra_ap_hir_expand",
  "ra_ap_intern 0.0.358",
- "ra_ap_macros",
+ "ra_ap_macros 0.0.358",
  "ra_ap_span",
  "ra_ap_stdx 0.0.358",
  "ra_ap_syntax",
@@ -1699,7 +1803,7 @@ dependencies = [
  "ra_ap_ide_db",
  "ra_ap_ide_diagnostics",
  "ra_ap_ide_ssr",
- "ra_ap_macros",
+ "ra_ap_macros 0.0.358",
  "ra_ap_profile",
  "ra_ap_span",
  "ra_ap_stdx 0.0.358",
@@ -1740,7 +1844,7 @@ dependencies = [
  "ra_ap_base_db",
  "ra_ap_hir",
  "ra_ap_ide_db",
- "ra_ap_macros",
+ "ra_ap_macros 0.0.358",
  "ra_ap_stdx 0.0.358",
  "ra_ap_syntax",
  "smallvec",
@@ -1765,7 +1869,7 @@ dependencies = [
  "nohash-hasher",
  "ra_ap_base_db",
  "ra_ap_hir",
- "ra_ap_macros",
+ "ra_ap_macros 0.0.358",
  "ra_ap_parser",
  "ra_ap_profile",
  "ra_ap_span",
@@ -1832,9 +1936,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_intern"
-version = "0.0.363"
+version = "0.0.369"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03a374ff2fe590724f0e5b795809fbaa95abfdee0c1ca92eddd59a24fad7a7d6"
+checksum = "6e34f629817fc22cd98e6e98aa97904c694b5e63c634fe4a6bdc1b293ee56e3e"
 dependencies = [
  "arrayvec",
  "dashmap",
@@ -1870,6 +1974,18 @@ name = "ra_ap_macros"
 version = "0.0.358"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea5d97f56b9082903327327d70a45f6df69f8fb02880c0040f0e21f1b4983093"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "synstructure 0.13.2",
+]
+
+[[package]]
+name = "ra_ap_macros"
+version = "0.0.369"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0569bd24f40e6404661e96c6302e6d6538fd306a488bb7d4e65ac2fc5b26a9ca"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1923,9 +2039,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_paths"
-version = "0.0.363"
+version = "0.0.369"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a784462f3a592081f1232b29e33550900d4a98809ff4b0948141006875eea0f6"
+checksum = "b94d2c022333923d1e9e2ccc0f4ccf980ace8c94ae33ce1723ce3400098d4b5d"
 dependencies = [
  "camino",
 ]
@@ -2084,9 +2200,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_stdx"
-version = "0.0.363"
+version = "0.0.369"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8148b3ba69f99b411f76b75995f77fa80ede17c994c0df3cc292b176826de311"
+checksum = "9a20bb3a8f65d9a577cfe4a9bdba4a239f51b4b2db84c52e975ce96315ff6182"
 dependencies = [
  "crossbeam-channel",
  "crossbeam-utils",
@@ -2094,6 +2210,7 @@ dependencies = [
  "jod-thread",
  "libc",
  "miow",
+ "salsa",
  "thin-vec",
  "tracing",
  "windows-sys 0.61.2",
@@ -2209,16 +2326,17 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_vfs"
-version = "0.0.363"
+version = "0.0.369"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c919ef44306698cceff29179dcde6b58f30751b2df1d5f932ae189a0e6d71477"
+checksum = "7bfb540a0d3b043b302954cc32035843cb7d10f6e4ff31fa5f2a298ddb1b547d"
 dependencies = [
  "crossbeam-channel",
  "fst",
  "indexmap",
+ "memchr",
  "nohash-hasher",
- "ra_ap_paths 0.0.363",
- "ra_ap_stdx 0.0.363",
+ "ra_ap_paths 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "tracing",
 ]
@@ -2424,9 +2542,9 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "salsa"
-version = "0.28.6"
+version = "0.28.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71bb6122eeb456512d11ce279cbe1eb5f6e2a23f7082ef5f2fb1ad72e9c85533"
+checksum = "bd5148601955971930fd37496e45eb2edc0be3e2281b9d8d63eead691ce8914b"
 dependencies = [
  "boxcar",
  "crossbeam-queue",
@@ -2450,15 +2568,15 @@ dependencies = [
 
 [[package]]
 name = "salsa-macro-rules"
-version = "0.28.6"
+version = "0.28.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bc5f7bf0901845dbf61e7f7ce586f74209a7621a7c30c453cecab9b92b15969"
+checksum = "3cb73471a56622d81575f106a5da1c807d5d01b0e48ac31196dd1becfe8ec976"
 
 [[package]]
 name = "salsa-macros"
-version = "0.28.6"
+version = "0.28.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d6dcd603d6a99b0aefabac0961957a9311ae7fb57db233ec631ef47526ada9b"
+checksum = "4eee1f33b33ff39441c4d5487e442fd7347b0505030ee69b1bb7c79c2a6a1d79"
 dependencies = [
  "proc-macro2",
  "quote",
