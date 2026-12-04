@@ -4659,6 +4659,19 @@ impl SharedWorld {
 
     fn apply_source_roots(&mut self, roots: Vec<SourceRoot>) {
         let db = self.host.raw_database_mut();
+        while self.applied_source_roots.len() > roots.len() {
+            let old = self.applied_source_roots.pop().unwrap();
+            let id = SourceRootId(self.applied_source_roots.len() as u32);
+            let (empty, durability) = if old.is_library {
+                (
+                    SourceRoot::new_library(FileSet::default()),
+                    Durability::MEDIUM,
+                )
+            } else {
+                (SourceRoot::new_local(FileSet::default()), Durability::LOW)
+            };
+            db.set_source_root_with_durability(id, triomphe::Arc::new(empty), durability);
+        }
         let mut local_roots = rustc_hash::FxHashSet::default();
         let mut library_roots = rustc_hash::FxHashSet::default();
         for (index, root) in roots.iter().enumerate() {
