@@ -25,11 +25,11 @@ use load_cargo::{
     source_roots_for_files, workspace_source_root_config,
 };
 use lsp_types::Uri;
-use proc_macro_api::ProcMacroClient;
+use proc_macro_api::client::ProcMacroClient;
 use project_model::{
     CargoConfig, ManifestPath, ProjectWorkspace, ProjectWorkspaceKind, WorkspaceBuildScripts,
 };
-use vfs::{AbsPathBuf, Vfs, VfsPath};
+use vfs::{AbsPathBuf, LineEndings, Vfs, VfsPath};
 
 pub static RUST_ANALYZER_VERSION: LazyLock<String> =
     LazyLock::new(|| include_str!("upstream-version").to_owned());
@@ -2925,7 +2925,7 @@ impl SharedAnalyzerRuntime {
             .path(file_id)
     }
 
-    pub(crate) fn line_endings(&self, file_id: FileId) -> Option<crate::line_index::LineEndings> {
+    pub(crate) fn line_endings(&self, file_id: FileId) -> Option<LineEndings> {
         self.session
             .line_endings
             .lock()
@@ -3032,7 +3032,7 @@ impl SharedAnalyzerRuntime {
 
     pub(crate) fn sync_open_files(
         &self,
-        files: Vec<(VfsPath, String, crate::line_index::LineEndings)>,
+        files: Vec<(VfsPath, String, LineEndings)>,
         force_rebuild: bool,
     ) -> anyhow::Result<SharedOverlaySync> {
         let _overlay_update = self
@@ -3210,13 +3210,13 @@ fn allocate_shared_file_id() -> FileId {
 struct SharedLineEndings {
     workspaces: Vec<(
         Arc<LoadedWorkspaceFiles>,
-        Arc<BTreeMap<FileId, crate::line_index::LineEndings>>,
+        Arc<BTreeMap<FileId, LineEndings>>,
     )>,
-    overlay: BTreeMap<FileId, crate::line_index::LineEndings>,
+    overlay: BTreeMap<FileId, LineEndings>,
 }
 
 impl SharedLineEndings {
-    fn get(&self, file_id: FileId) -> Option<crate::line_index::LineEndings> {
+    fn get(&self, file_id: FileId) -> Option<LineEndings> {
         for (files, line_endings) in &self.workspaces {
             if files.exists(file_id)
                 && let Some(line_endings) = line_endings.get(&file_id)
@@ -3321,7 +3321,7 @@ pub(crate) struct SharedBaseFileChange {
     pub(crate) path: VfsPath,
     pub(crate) text: Option<String>,
     pub(crate) exists: bool,
-    pub(crate) line_endings: Option<crate::line_index::LineEndings>,
+    pub(crate) line_endings: Option<LineEndings>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3365,12 +3365,12 @@ struct PreparedOverlayFile {
     path: VfsPath,
     display_path: VfsPath,
     text: String,
-    line_endings: crate::line_index::LineEndings,
+    line_endings: LineEndings,
     is_open: bool,
 }
 
 enum PreparedSessionOverlay {
-    Update(Vec<(VfsPath, String, crate::line_index::LineEndings)>),
+    Update(Vec<(VfsPath, String, LineEndings)>),
     Rebuild(Vec<PreparedOverlayFile>),
 }
 
@@ -3381,7 +3381,7 @@ struct ActiveOverlayFile {
     path: VfsPath,
     display_path: VfsPath,
     text: String,
-    line_endings: crate::line_index::LineEndings,
+    line_endings: LineEndings,
 }
 
 struct WorkspaceUpdate {
@@ -3525,7 +3525,7 @@ struct LoadedWorkspace {
     workspace: ProjectWorkspace,
     input: LoadedWorkspaceInput,
     _vfs: Arc<LoadedWorkspaceFiles>,
-    line_endings: Arc<BTreeMap<FileId, crate::line_index::LineEndings>>,
+    line_endings: Arc<BTreeMap<FileId, LineEndings>>,
     source_root_parent_map: FxHashMap<SourceRootId, SourceRootId>,
     proc_macro_client: Option<Result<SharedProcMacroClient, ProcMacroLoadingError>>,
 }
@@ -3541,7 +3541,7 @@ struct PreparedWorkspaceLoad {
     summary: WorkspaceSummary,
     workspace: ProjectWorkspace,
     loaded: WorkspaceLoad,
-    line_endings: BTreeMap<FileId, crate::line_index::LineEndings>,
+    line_endings: BTreeMap<FileId, LineEndings>,
     proc_macro_client: Option<Result<SharedProcMacroClient, ProcMacroLoadingError>>,
     proc_macros_loaded: bool,
     build_data_loaded: bool,
@@ -4308,11 +4308,13 @@ impl SharedWorld {
         )?;
         let files = loaded.vfs.iter().count();
         let line_endings = loaded
-            .file_texts
+            .file_id_map
             .iter()
-            .map(|(file_id, text)| {
-                let (_, line_endings) = crate::line_index::LineEndings::normalize(text.clone());
-                (*file_id, line_endings)
+            .filter_map(|(&local, &shared)| {
+                loaded
+                    .vfs
+                    .line_endings(local)
+                    .map(|endings| (shared, endings))
             })
             .collect();
         let proc_macro_server = loaded.proc_macro_server.as_ref().is_some_and(Result::is_ok);
@@ -4449,10 +4451,10 @@ impl SharedWorld {
     fn remap_workspace_load(
         &self,
         loaded: PreparedWorkspaceLoad,
-    ) -> (LoadedWorkspace, Vec<(FileId, String)>) {
+    ) -> (LoadedWorkspace, Vec<(FileId, Option<String>)>) {
         let files = LoadedWorkspaceFiles::from_vfs(&loaded.loaded.vfs, &loaded.loaded.file_id_map);
         let file_texts = loaded.loaded.file_texts;
-        let line_endings = Arc::new(loaded.line_endings.into_iter().collect());
+        let line_endings = Arc::new(loaded.line_endings);
         let source_root_parent_map = loaded.loaded.source_root_parent_map.into_iter().collect();
 
         (
@@ -4481,18 +4483,17 @@ impl SharedWorld {
         &self,
         workspace: &mut LoadedWorkspace,
         old_files: &LoadedWorkspaceFiles,
-        old_line_endings: &BTreeMap<FileId, crate::line_index::LineEndings>,
+        old_line_endings: &BTreeMap<FileId, LineEndings>,
     ) {
         let files = Arc::make_mut(&mut workspace._vfs);
+        let line_endings = Arc::make_mut(&mut workspace.line_endings);
         for (file_id, path) in old_files.iter() {
             if files.file_id(path).is_none() {
                 files.insert(file_id, path.clone(), old_files.exists(file_id));
+                if let Some(&endings) = old_line_endings.get(&file_id) {
+                    line_endings.insert(file_id, endings);
+                }
             }
-        }
-
-        let line_endings = Arc::make_mut(&mut workspace.line_endings);
-        for (&file_id, endings) in old_line_endings {
-            line_endings.entry(file_id).or_insert_with(|| *endings);
         }
 
         workspace.input.source_roots = source_roots_for_files(
@@ -4505,7 +4506,7 @@ impl SharedWorld {
         workspace.summary.files = files.files_by_id.len();
     }
 
-    fn apply_base_inputs(&mut self, file_texts: Vec<(FileId, String)>) {
+    fn apply_base_inputs(&mut self, file_texts: Vec<(FileId, Option<String>)>) {
         let (source_roots, change) = self.base_input_change(file_texts);
         self.apply_source_roots(source_roots);
         self.host.apply_change(change);
@@ -4514,7 +4515,7 @@ impl SharedWorld {
 
     fn base_input_change(
         &self,
-        file_texts: Vec<(FileId, String)>,
+        file_texts: Vec<(FileId, Option<String>)>,
     ) -> (Vec<SourceRoot>, ChangeWithProcMacros) {
         let mut change = ChangeWithProcMacros::default();
         let mut source_roots = Vec::new();
@@ -4539,7 +4540,7 @@ impl SharedWorld {
         change.set_crate_graph(crate_graph);
         change.set_proc_macros(proc_macros);
         for (file_id, text) in file_texts {
-            change.change_file(file_id, Some(text));
+            change.change_file(file_id, text);
         }
 
         (source_roots, change)
@@ -4607,6 +4608,10 @@ impl SharedWorld {
                     line_endings_changed |= Arc::make_mut(&mut workspace.line_endings)
                         .insert(file_id, line_endings)
                         != Some(line_endings);
+                } else {
+                    line_endings_changed |= Arc::make_mut(&mut workspace.line_endings)
+                        .remove(&file_id)
+                        .is_some();
                 }
                 if !affected_workspaces.contains(&index) {
                     affected_workspaces.push(index);
@@ -4956,7 +4961,7 @@ impl SharedWorld {
         &self,
         session_id: u64,
         workspaces: &[usize],
-        files: &[(VfsPath, String, crate::line_index::LineEndings)],
+        files: &[(VfsPath, String, LineEndings)],
     ) -> bool {
         let Some(overlay) = self.session_overlays.get(&session_id) else {
             return false;
@@ -4974,7 +4979,7 @@ impl SharedWorld {
     fn update_session_overlay(
         &mut self,
         session_id: u64,
-        files: Vec<(VfsPath, String, crate::line_index::LineEndings)>,
+        files: Vec<(VfsPath, String, LineEndings)>,
     ) -> SharedOverlaySync {
         let overlay = self
             .session_overlays
@@ -5146,7 +5151,7 @@ impl SharedWorld {
     fn prepare_session_overlay_files(
         &self,
         workspaces: &[usize],
-        files: Vec<(VfsPath, String, crate::line_index::LineEndings)>,
+        files: Vec<(VfsPath, String, LineEndings)>,
     ) -> anyhow::Result<Vec<PreparedOverlayFile>> {
         let open_files = files
             .into_iter()
@@ -5232,10 +5237,7 @@ impl SharedWorld {
             let text = db.file_text(base_file).text(db).to_string();
             let line_endings = self
                 .base_line_endings(workspaces, base_file)
-                .unwrap_or_else(|| {
-                    let (_, line_endings) = crate::line_index::LineEndings::normalize(text.clone());
-                    line_endings
-                });
+                .unwrap_or(LineEndings::Unix);
             prepared.push(PreparedOverlayFile {
                 base_file: Some(base_file),
                 base_source_root,
@@ -5383,7 +5385,7 @@ impl SharedWorld {
                 krate.env(db).clone(),
                 data.origin.clone(),
                 data.crate_attrs.iter().map(|it| it.to_string()).collect(),
-                data.is_proc_macro,
+                data.target_kind,
                 data.proc_macro_cwd.clone(),
                 krate.workspace_data(db).clone(),
             );
@@ -5405,7 +5407,7 @@ impl SharedWorld {
                     base_crate.env(db).clone(),
                     data.origin.clone(),
                     data.crate_attrs.iter().map(|it| it.to_string()).collect(),
-                    data.is_proc_macro,
+                    data.target_kind,
                     data.proc_macro_cwd.clone(),
                     base_crate.workspace_data(db).clone(),
                 );
@@ -5551,11 +5553,7 @@ impl SharedWorld {
             .any(|workspace| workspace._vfs.exists(file_id))
     }
 
-    fn base_line_endings(
-        &self,
-        workspaces: &[usize],
-        file_id: FileId,
-    ) -> Option<crate::line_index::LineEndings> {
+    fn base_line_endings(&self, workspaces: &[usize], file_id: FileId) -> Option<LineEndings> {
         self.loaded_workspaces_in(workspaces).find_map(|workspace| {
             workspace
                 ._vfs

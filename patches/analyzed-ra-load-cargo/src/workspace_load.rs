@@ -17,7 +17,7 @@ pub struct WorkspaceLoad {
     pub source_root_config: SourceRootConfig,
     pub vfs: vfs::Vfs,
     pub file_id_map: FxHashMap<FileId, FileId>,
-    pub file_texts: Vec<(FileId, String)>,
+    pub file_texts: Vec<(FileId, Option<String>)>,
     pub source_root_parent_map: FxHashMap<SourceRootId, SourceRootId>,
     pub proc_macro_server: Option<Result<ProcMacroClient, ProcMacroLoadingError>>,
 }

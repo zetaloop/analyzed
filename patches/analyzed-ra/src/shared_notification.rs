@@ -9,12 +9,11 @@ use lsp_types::DidSaveTextDocumentParams;
 use paths::AbsPathBuf;
 use rustc_hash::FxHashSet;
 use triomphe::Arc;
-use vfs::VfsPath;
+use vfs::{LineEndings, VfsPath};
 
 use crate::{
     flycheck::{FlycheckHandle, PackageSpecifier, Target},
     global_state::{GlobalState, GlobalStateSnapshot},
-    line_index::LineEndings,
     lsp::from_proto,
     shared_analyzer::SharedBaseFileChange,
     shared_global_state::PendingGlobalStateSnapshot,

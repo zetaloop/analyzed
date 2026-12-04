@@ -40,8 +40,8 @@ fn patch_load_cargo_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         root().call("enable_proc_attr_macros").after(),
         root().binding("source_roots").before(),
     ))?.extract(
-        "fn load_files(vfs: &mut vfs::Vfs, receiver: &Receiver<vfs::loader::Message>, mut file_text: impl FnMut(&vfs::Vfs, FileId, String))",
-        &["vfs", "receiver", "|_, file_id, text| analysis_change.change_file(file_id, Some(text))"],
+        "fn load_files(vfs: &mut vfs::Vfs, receiver: &Receiver<vfs::loader::Message>, mut file_text: impl FnMut(&vfs::Vfs, FileId, Option<String>))",
+        &["vfs", "receiver", "|_, file_id, text| analysis_change.change_file(file_id, text)"],
     )?;
     Ok(())
 }

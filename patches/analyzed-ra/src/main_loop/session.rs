@@ -11,12 +11,11 @@ use ide::FileId;
 use ide_db::{FxHashMap, base_db::SourceRootId};
 use lsp_types::Uri;
 use triomphe::Arc;
-use vfs::{ChangeKind, VfsPath};
+use vfs::{ChangeKind, LineEndings, VfsPath};
 
 use crate::{
     config::{Config, ConfigChange},
     global_state::FetchWorkspaceRequest,
-    line_index::LineEndings,
     shared_analyzer::SharedBaseFileChange,
 };
 
@@ -62,14 +61,15 @@ impl crate::global_state::GlobalState {
                 let file_exists = file.exists();
                 let file_is_created_or_deleted = file.is_created_or_deleted();
                 let text = match file.change {
-                    vfs::Change::Create(bytes, _) | vfs::Change::Modify(bytes, _) => {
-                        String::from_utf8(bytes).ok().map(|text| {
-                            let (text, line_endings) = LineEndings::normalize(text);
-                            line_endings_map.insert(file.file_id, line_endings);
-                            text
-                        })
+                    vfs::Change::Create(vfs::FileContents::Text { text, line_endings }, _)
+                    | vfs::Change::Modify(vfs::FileContents::Text { text, line_endings }, _) => {
+                        line_endings_map.insert(file.file_id, line_endings);
+                        Some(text)
                     }
-                    vfs::Change::Delete => None,
+                    _ => {
+                        line_endings_map.remove(&file.file_id);
+                        None
+                    }
                 };
 
                 if let Some(("rust-analyzer", Some("toml"))) = vfs_path.name_and_extension() {
@@ -103,7 +103,7 @@ impl crate::global_state::GlobalState {
                 {
                     base_file_changes.push(SharedBaseFileChange {
                         path: vfs_path,
-                        line_endings: line_endings_map.get(&file.file_id).copied(),
+                        line_endings: vfs.line_endings(file.file_id),
                         exists: file_exists,
                         text,
                     });
