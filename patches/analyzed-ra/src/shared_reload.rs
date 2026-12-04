@@ -628,15 +628,12 @@ impl GlobalState {
     ) -> Option<Duration> {
         self.detached_files = self.collect_detached_files();
         self.incomplete_crate_graph = false;
-        let cancellation_time = self.finish_loading_crate_graph();
-        if !initial_build
-            && self.config.expand_proc_macros()
-            && !self.fetch_proc_macros_queue.op_in_progress()
-        {
-            self.fetch_proc_macros_queue
-                .request_op(cause, (ChangeWithProcMacros::default(), Vec::new()));
+        if initial_build || !self.config.expand_proc_macros() {
+            return self.finish_loading_crate_graph();
         }
-        cancellation_time
+        self.fetch_proc_macros_queue
+            .request_op(cause, (ChangeWithProcMacros::default(), Vec::new()));
+        None
     }
 
     pub(crate) fn fetch_build_data(&mut self, cause: Cause) {
