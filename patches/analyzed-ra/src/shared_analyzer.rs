@@ -4400,7 +4400,6 @@ impl SharedWorld {
         }
 
         self.invalidate_proc_macro_groups(&indexes, reload_keys, config);
-        self.host.raw_database_mut().enable_proc_attr_macros();
         self.apply_base_inputs(file_texts);
         self.recone_session_overlays()?;
         if self.host.raw_database().nonce_and_revision().1 != revision {
@@ -4431,7 +4430,6 @@ impl SharedWorld {
         self.workspace_indexes.insert(root_key, index);
         self.loaded_workspaces.push(workspace);
 
-        self.host.raw_database_mut().enable_proc_attr_macros();
         self.apply_base_inputs(file_texts);
         index
     }
