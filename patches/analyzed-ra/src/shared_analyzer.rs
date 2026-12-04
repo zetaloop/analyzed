@@ -1832,7 +1832,6 @@ struct SharedAnalyzerRuntimeSession {
     workspace_update_pending: Arc<AtomicBool>,
     workspace_indexes: Vec<usize>,
     excluded_paths: Vec<String>,
-    line_endings: Mutex<SharedLineEndings>,
     file_mappings: Mutex<SharedFileMappings>,
     analysis_cache: Mutex<SharedAnalysisCache>,
     registry_lease: SharedAnalyzerRegistryLease,
@@ -2020,7 +2019,6 @@ impl SharedAnalyzerRuntime {
             workspace_update_pending,
             workspace_indexes,
             excluded_paths,
-            line_endings: Mutex::new(SharedLineEndings::default()),
             file_mappings: Mutex::new(SharedFileMappings::default()),
             analysis_cache: Mutex::new(SharedAnalysisCache::default()),
             registry_lease: SharedAnalyzerRegistryLease { registry, key },
@@ -2793,19 +2791,12 @@ impl SharedAnalyzerRuntime {
     }
 
     fn refresh_session_cache(&self, world: &SharedWorld) {
-        let line_endings = world.session_line_endings(self.session_id(), self.workspace_indexes());
-        let file_mappings =
-            world.session_file_mappings(self.session_id(), self.workspace_indexes());
-        *self
-            .session
-            .line_endings
-            .lock()
-            .expect("shared analyzer line endings mutex poisoned") = line_endings;
-        *self
+        let mut mappings = self
             .session
             .file_mappings
             .lock()
-            .expect("shared analyzer file mappings mutex poisoned") = file_mappings;
+            .expect("shared analyzer file mappings mutex poisoned");
+        mappings.refresh(world, self.session_id(), self.workspace_indexes());
     }
 
     fn analysis_snapshot(&self, foreign_epoch: u64) -> (Analysis, SharedAnalyzerSnapshotToken) {
@@ -2921,10 +2912,10 @@ impl SharedAnalyzerRuntime {
 
     pub(crate) fn line_endings(&self, file_id: FileId) -> Option<LineEndings> {
         self.session
-            .line_endings
+            .file_mappings
             .lock()
-            .expect("shared analyzer line endings mutex poisoned")
-            .get(file_id)
+            .expect("shared analyzer file mappings mutex poisoned")
+            .line_endings(file_id)
     }
 
     pub(crate) fn file_exists(&self, file_id: FileId) -> Option<bool> {
@@ -3209,75 +3200,75 @@ fn allocate_shared_file_id() -> FileId {
     FileId::from_raw(file_id)
 }
 
-#[derive(Clone, Default)]
-struct SharedLineEndings {
-    workspaces: Vec<(
-        Arc<LoadedWorkspaceFiles>,
-        Arc<BTreeMap<FileId, LineEndings>>,
-    )>,
-    overlay: BTreeMap<FileId, LineEndings>,
-}
+type FileLayer = (
+    Arc<LoadedWorkspaceFiles>,
+    Arc<BTreeMap<FileId, LineEndings>>,
+);
 
-impl SharedLineEndings {
-    fn get(&self, file_id: FileId) -> Option<LineEndings> {
-        for (files, line_endings) in &self.workspaces {
-            if files.exists(file_id) {
-                return Some(
-                    line_endings
-                        .get(&file_id)
-                        .copied()
-                        .unwrap_or(LineEndings::Unix),
-                );
-            }
-        }
-
-        self.overlay.get(&file_id).copied()
-    }
-}
-
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct SharedFileMappings {
-    workspaces: Vec<Arc<LoadedWorkspaceFiles>>,
-    overlay_by_path: BTreeMap<String, FileId>,
-    overlay_by_file: BTreeMap<FileId, VfsPath>,
+    workspaces: Vec<FileLayer>,
+    overlay: Option<FileLayer>,
 }
 
 impl SharedFileMappings {
+    fn refresh(&mut self, world: &SharedWorld, session_id: u64, workspaces: &[usize]) {
+        let layers = || {
+            world
+                .loaded_workspaces_in(workspaces)
+                .map(|ws| (&ws._vfs, &ws.line_endings))
+        };
+        if !layers()
+            .map(|(a, b)| (Arc::as_ptr(a), Arc::as_ptr(b)))
+            .eq(self
+                .workspaces
+                .iter()
+                .map(|(a, b)| (Arc::as_ptr(a), Arc::as_ptr(b))))
+        {
+            self.workspaces.clear();
+            self.workspaces
+                .extend(layers().map(|(files, endings)| (files.clone(), endings.clone())));
+        }
+        self.overlay = world
+            .session_overlays
+            .get(&session_id)
+            .filter(|o| !o.files_by_path.is_empty())
+            .map(|o| o.layer.clone());
+    }
+
+    fn layers(&self) -> impl Iterator<Item = &FileLayer> {
+        self.overlay.iter().chain(&self.workspaces)
+    }
+
+    fn line_endings(&self, id: FileId) -> Option<LineEndings> {
+        self.layers()
+            .find(|(files, _)| files.exists(id))
+            .map(|(_, endings)| endings.get(&id).copied().unwrap_or(LineEndings::Unix))
+    }
+
     fn file_id(&self, path: &VfsPath) -> Option<FileId> {
         let key = path_key(path);
-        if let Some(file_id) = self.overlay_by_path.get(&key).copied() {
-            return Some(file_id);
-        }
-
-        self.base_file_id(path)
+        self.layers()
+            .find_map(|(files, _)| files.file_ids_by_path.get(&key).copied())
     }
 
     fn base_file_id(&self, path: &VfsPath) -> Option<FileId> {
+        let key = path_key(path);
         self.workspaces
             .iter()
-            .find_map(|workspace| workspace.file_id(path).map(|(file_id, _)| file_id))
+            .find_map(|(files, _)| files.file_ids_by_path.get(&key).copied())
     }
 
-    fn path(&self, file_id: FileId) -> Option<VfsPath> {
-        if let Some(path) = self.overlay_by_file.get(&file_id) {
-            return Some(path.clone());
-        }
-
-        self.workspaces
-            .iter()
-            .find_map(|workspace| workspace.path(file_id).cloned())
+    fn path(&self, id: FileId) -> Option<VfsPath> {
+        self.layers().find_map(|(files, _)| files.path(id).cloned())
     }
 
-    fn exists(&self, file_id: FileId) -> Option<bool> {
-        if self.overlay_by_file.contains_key(&file_id) {
-            return Some(true);
-        }
-
+    fn exists(&self, id: FileId) -> Option<bool> {
         let mut found = false;
-        for workspace in &self.workspaces {
-            if workspace.contains_file(file_id) {
+        for (files, _) in self.layers() {
+            if files.contains_file(id) {
                 found = true;
-                if workspace.exists(file_id) {
+                if files.exists(id) {
                     return Some(true);
                 }
             }
@@ -3335,28 +3326,13 @@ struct ActiveSessionOverlay {
     workspaces: Vec<usize>,
     open_files: BTreeSet<String>,
     files_by_path: BTreeMap<String, ActiveOverlayFile>,
-    path_by_file: BTreeMap<FileId, String>,
+    layer: FileLayer,
     crates: BTreeMap<ide::Crate, FileId>,
 }
 
 impl ActiveSessionOverlay {
     fn file_ids(&self) -> impl Iterator<Item = FileId> + '_ {
-        self.path_by_file.keys().copied()
-    }
-
-    fn file_mappings(&self) -> (BTreeMap<String, FileId>, BTreeMap<FileId, VfsPath>) {
-        let by_path = self
-            .files_by_path
-            .iter()
-            .map(|(key, file)| (key.clone(), file.overlay_file))
-            .collect();
-        let by_file = self
-            .files_by_path
-            .values()
-            .map(|file| (file.overlay_file, file.display_path.clone()))
-            .collect();
-
-        (by_path, by_file)
+        self.layer.0.files_by_id.keys().copied()
     }
 }
 
@@ -3401,13 +3377,13 @@ struct LoadedWorkspaceInput {
     build_data_loaded: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct LoadedWorkspaceFile {
     path: VfsPath,
     exists: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Default)]
 struct LoadedWorkspaceFiles {
     files_by_id: BTreeMap<FileId, LoadedWorkspaceFile>,
     file_ids_by_path: BTreeMap<String, FileId>,
@@ -4811,7 +4787,8 @@ impl SharedWorld {
         state: &crate::global_state::GlobalState,
     ) -> triomphe::Arc<[ide::Crate]> {
         let db = self.host.raw_database();
-        let mappings = self.session_file_mappings(session_id, workspaces);
+        let mut mappings = SharedFileMappings::default();
+        mappings.refresh(self, session_id, workspaces);
         let root_to_crates: FxHashMap<AbsPathBuf, Vec<ide::Crate>> = {
             let mut root_to_crates: FxHashMap<AbsPathBuf, Vec<ide::Crate>> = FxHashMap::default();
             for &krate in &*all_crates(db) {
@@ -4842,51 +4819,6 @@ impl SharedWorld {
         workspaces
             .iter()
             .filter_map(|&index| self.loaded_workspaces.get(index))
-    }
-
-    fn session_line_endings(&self, session_id: u64, workspaces: &[usize]) -> SharedLineEndings {
-        let workspaces = self
-            .loaded_workspaces_in(workspaces)
-            .map(|workspace| {
-                (
-                    Arc::clone(&workspace._vfs),
-                    Arc::clone(&workspace.line_endings),
-                )
-            })
-            .collect();
-        let mut overlay_line_endings = BTreeMap::new();
-
-        if let Some(session_overlay) = self.session_overlays.get(&session_id) {
-            overlay_line_endings.extend(
-                session_overlay
-                    .files_by_path
-                    .values()
-                    .map(|file| (file.overlay_file, file.line_endings)),
-            );
-        }
-
-        SharedLineEndings {
-            workspaces,
-            overlay: overlay_line_endings,
-        }
-    }
-
-    fn session_file_mappings(&self, session_id: u64, workspaces: &[usize]) -> SharedFileMappings {
-        let workspaces = self
-            .loaded_workspaces_in(workspaces)
-            .map(|workspace| Arc::clone(&workspace._vfs))
-            .collect();
-        let (overlay_by_path, overlay_by_file) = self
-            .session_overlays
-            .get(&session_id)
-            .map(ActiveSessionOverlay::file_mappings)
-            .unwrap_or_default();
-
-        SharedFileMappings {
-            workspaces,
-            overlay_by_path,
-            overlay_by_file,
-        }
     }
 
     pub(crate) fn source_root_parent_map(
@@ -5010,6 +4942,7 @@ impl SharedWorld {
             }
             if file.line_endings != line_endings {
                 file.line_endings = line_endings;
+                Arc::make_mut(&mut overlay.layer.1).insert(file.overlay_file, line_endings);
                 changed = true;
             }
         }
@@ -5118,7 +5051,16 @@ impl SharedWorld {
             if file.is_open {
                 overlay.open_files.insert(key.clone());
             }
-            overlay.path_by_file.insert(overlay_file, key.clone());
+            let paths = Arc::make_mut(&mut overlay.layer.0);
+            paths.file_ids_by_path.insert(key.clone(), overlay_file);
+            paths.files_by_id.insert(
+                overlay_file,
+                LoadedWorkspaceFile {
+                    path: file.display_path.clone(),
+                    exists: true,
+                },
+            );
+            Arc::make_mut(&mut overlay.layer.1).insert(overlay_file, file.line_endings);
             overlay.files_by_path.insert(
                 key,
                 ActiveOverlayFile {
