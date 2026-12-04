@@ -3041,32 +3041,32 @@ impl SharedAnalyzerRuntime {
                 self.session.world.lock().map_err(|error| {
                     anyhow::format_err!("shared world mutex is poisoned: {error}")
                 })?;
-            let overlay_needed = world
-                .session_overlays
-                .get(&self.session_id())
-                .is_some_and(|overlay| !overlay.files_by_path.is_empty())
-                || files.iter().any(|(path, text, line_endings)| {
-                    let source_path = normalize_vfs_path(path);
-                    let Some(base_file) = world
-                        .base_file(self.workspace_indexes(), &source_path)
-                        .filter(|&file_id| {
-                            world.base_file_exists(self.workspace_indexes(), file_id)
-                        })
-                    else {
-                        return world
-                            .source_root_for_path(self.workspace_indexes(), &source_path)
-                            .is_some();
-                    };
-                    let db = world.host.raw_database();
-                    db.file_text(base_file).text(db).as_ref() != text.as_str()
-                        || world.base_line_endings(self.workspace_indexes(), base_file)
-                            != Some(*line_endings)
-                });
+            let overlay_needed = files.iter().any(|(path, text, line_endings)| {
+                let source_path = normalize_vfs_path(path);
+                let Some(base_file) = world
+                    .base_file(self.workspace_indexes(), &source_path)
+                    .filter(|&file_id| world.base_file_exists(self.workspace_indexes(), file_id))
+                else {
+                    return world
+                        .source_root_for_path(self.workspace_indexes(), &source_path)
+                        .is_some();
+                };
+                let db = world.host.raw_database();
+                db.file_text(base_file).text(db).as_ref() != text.as_str()
+                    || world.base_line_endings(self.workspace_indexes(), base_file)
+                        != Some(*line_endings)
+            });
             if !overlay_needed {
-                self.refresh_session_cache(&world);
-                return Ok(SharedOverlaySync::default());
-            }
-            if !force_rebuild
+                if world
+                    .session_overlays
+                    .get(&self.session_id())
+                    .is_none_or(|overlay| overlay.files_by_path.is_empty())
+                {
+                    self.refresh_session_cache(&world);
+                    return Ok(SharedOverlaySync::default());
+                }
+                PreparedSessionOverlay::Rebuild(Vec::new())
+            } else if !force_rebuild
                 && world.can_update_session_overlay(
                     self.session_id(),
                     self.workspace_indexes(),
