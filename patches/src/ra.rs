@@ -512,16 +512,12 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
             "fn spawn_discover_tests(&mut self, subscriptions: Vec<FileId>)",
         ),
     ] {
-        let body = item(name).body();
-        let scheduling = source
-            .select(body.clone().region(
+        source
+            .select(item(name).body().region(
                 root().child(root().binding("subscriptions")).after(),
                 root().end(),
             ))?
-            .text();
-        source
-            .select(body)?
-            .set_value(&format!("{{{scheduling}}}"))?;
+            .retain()?;
         source.select(item(name))?.set_signature(signature)?;
     }
     source
@@ -589,19 +585,10 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
                 .call("trigger_garbage_collection"),
         )?
         .set_value("self.mark_prime_caches_gc()")?;
-    source
-        .select(item("GlobalState::_handle_event").body().region(
-            root().binding("gc_elapsed").before(),
-            root().if_expr().has(root().condition().call("is_quiescent")).after(),
-        ))?
-        .outputs(["gc_elapsed"])
-        .extract(
-            "fn update_quiescent(&mut self, was_quiescent: bool, state_changed: bool, memdocs_added_or_removed: bool) -> Option<Duration>",
-            &["was_quiescent", "state_changed", "memdocs_added_or_removed"],
-        )?;
+    let event = item("GlobalState::_handle_event");
     source
         .select(
-            item("GlobalState::update_quiescent").region(
+            event.clone().region(
                 root().binding("current_revision").before(),
                 root()
                     .if_expr()
@@ -609,10 +596,12 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
                     .after(),
             ),
         )?
-        .extract("fn mark_idle_gc(&mut self)", &[])?;
-    source.select(item("mark_idle_gc"))?.remove()?;
+        .remove()?;
     source
-        .select(item("GlobalState::update_quiescent").binding("gc_elapsed"))?
+        .select(event.clone().binding("gc_elapsed"))?
+        .set_value("None::<Duration>")?;
+    source
+        .select(event.binding("gc_elapsed"))?
         .set_binding("gc_elapsed")?;
     source
         .select(
