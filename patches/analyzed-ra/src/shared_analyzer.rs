@@ -4511,7 +4511,7 @@ impl SharedWorld {
         let mut applied = false;
         let mut line_endings_changed = false;
         let mut source_roots_changed = false;
-        let mut affected_workspaces = Vec::new();
+        let mut affected_workspaces = BTreeSet::new();
 
         for file in files {
             let path = &file.path;
@@ -4540,35 +4540,35 @@ impl SharedWorld {
                         .then_some(index)
                 })
                 .collect::<Vec<_>>();
-            if workspace_indexes.is_empty() {
+            if workspace_indexes.is_empty() || (file_id.is_none() && !file.exists) {
                 continue;
             }
             let file_id = file_id.unwrap_or_else(|| self.base_file_ids.resolve(file_key.clone()));
 
             for index in workspace_indexes.drain(..) {
                 let workspace = &mut self.loaded_workspaces[index];
-                let files = Arc::make_mut(&mut workspace._vfs);
-                if !files.contains_file(file_id) {
-                    files.insert(
-                        file_id,
-                        Arc::from(file_key.as_str()),
-                        path.clone(),
-                        file.exists,
-                    );
-                } else {
-                    files.set_exists(file_id, file.exists);
+                if workspace._vfs.exists(file_id) != file.exists {
+                    let files = Arc::make_mut(&mut workspace._vfs);
+                    if files.contains_file(file_id) {
+                        files.set_exists(file_id, file.exists);
+                    } else {
+                        files.insert(
+                            file_id,
+                            Arc::from(file_key.as_str()),
+                            path.clone(),
+                            file.exists,
+                        );
+                    }
+                    affected_workspaces.insert(index);
                 }
-                if let Some(line_endings) = file.line_endings {
-                    line_endings_changed |= Arc::make_mut(&mut workspace.line_endings)
-                        .insert(file_id, line_endings)
-                        != Some(line_endings);
-                } else {
-                    line_endings_changed |= Arc::make_mut(&mut workspace.line_endings)
-                        .remove(&file_id)
-                        .is_some();
-                }
-                if !affected_workspaces.contains(&index) {
-                    affected_workspaces.push(index);
+                if workspace.line_endings.get(&file_id).copied() != file.line_endings {
+                    let endings = Arc::make_mut(&mut workspace.line_endings);
+                    if let Some(value) = file.line_endings {
+                        endings.insert(file_id, value);
+                    } else {
+                        endings.remove(&file_id);
+                    }
+                    line_endings_changed = true;
                 }
             }
             change.change_file(file_id, file.text);
