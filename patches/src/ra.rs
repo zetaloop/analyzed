@@ -960,27 +960,13 @@ fn patch_slow_tests(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
         })?;
     }
     sources.edit(slow_tests.join("cli.rs"), |source| {
-        let test = item("ssr_preserves_crlf");
-        let args = r#override::Declaration::parse("fn args(&mut self, args: A)", source.edition())?;
-        let arguments = source
-            .select(
-                test.clone()
-                    .call("args")
-                    .declared_by(&args)
-                    .argument("args"),
-            )?
-            .text();
-        let output = test.clone().binding("output");
-        source.select(output.clone())?.set_value(&format!(
-            "crate::test_support::run_ssr(dir.path().as_std_path(), &{arguments})"
-        ))?;
-        source.select(output)?.set_binding("()")?;
+        let ssr = item("ssr_preserves_crlf");
         source
-            .select(test.body().region(
-                root().macro_call("assert").before(),
-                root().macro_call("assert_eq").before(),
-            ))?
-            .remove()
+            .select(ssr.clone().call("toolchain::command").argument("cmd"))?
+            .set_value("\"rust-analyzer\"")?;
+        source
+            .select(ssr.call("output"))?
+            .forward("crate::test_support::ssr_output", &[])
     })?;
     sources.edit(slow_tests.join("support.rs"), |source| {
         source

@@ -11,14 +11,37 @@ pub(crate) fn lines_match(expected: &str, actual: &str) -> bool {
     crate::support::_original_lines_match(&expected, actual)
 }
 
-pub(crate) fn run_ssr(path: &std::path::Path, args: &[&str]) {
+pub(crate) struct SsrOutput {
+    pub(crate) status: SsrStatus,
+    pub(crate) stderr: Vec<u8>,
+}
+
+pub(crate) struct SsrStatus(bool);
+
+impl SsrStatus {
+    pub(crate) fn success(&self) -> bool {
+        self.0
+    }
+}
+
+pub(crate) fn ssr_output(cmd: &std::process::Command) -> anyhow::Result<SsrOutput> {
     use ra_ap_rust_analyzer::cli::flags::{RustAnalyzer, RustAnalyzerCmd};
 
-    let args = args.iter().map(Into::into).collect();
-    let RustAnalyzerCmd::Ssr(command) = RustAnalyzer::from_vec(args).unwrap().subcommand else {
-        panic!("expected ssr command")
+    let args = cmd.get_args().map(ToOwned::to_owned).collect();
+    let RustAnalyzerCmd::Ssr(command) = RustAnalyzer::from_vec(args)?.subcommand else {
+        anyhow::bail!("expected ssr command")
     };
-    command.run_in(path).unwrap();
+    let path = cmd
+        .get_current_dir()
+        .ok_or_else(|| anyhow::anyhow!("missing SSR working directory"))?;
+    let result = command.run_in(path);
+    Ok(SsrOutput {
+        status: SsrStatus(result.is_ok()),
+        stderr: result
+            .err()
+            .map(|error| format!("{error:#}").into_bytes())
+            .unwrap_or_default(),
+    })
 }
 
 pub(crate) fn normalize_uri(mut uri: String) -> String {
