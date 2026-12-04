@@ -1497,8 +1497,6 @@ pub struct SharedAnalyzerWorldKey {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharedAnalyzerDatabaseConfigKey {
-    pub lru_parse_query_capacity: Option<u16>,
-    pub lru_query_capacities: BTreeMap<Box<str>, u16>,
     pub expand_proc_attr_macros: bool,
 }
 
@@ -1545,13 +1543,6 @@ pub(crate) fn shared_database_config_key(
     config: &crate::config::Config,
 ) -> SharedAnalyzerDatabaseConfigKey {
     SharedAnalyzerDatabaseConfigKey {
-        lru_parse_query_capacity: config.lru_parse_query_capacity(),
-        lru_query_capacities: config
-            .lru_query_capacities_config()
-            .into_iter()
-            .flatten()
-            .map(|(query, capacity)| (query.clone(), *capacity))
-            .collect(),
         expand_proc_attr_macros: config.expand_proc_attr_macros(),
     }
 }
@@ -1675,11 +1666,17 @@ impl SharedLoadConfig {
 fn shared_load_config_from_config(
     config: &crate::config::Config,
 ) -> anyhow::Result<SharedLoadConfig> {
-    let mut ignored_proc_macros = config
-        .ignored_proc_macros(None)
-        .iter()
-        .map(|(name, macros)| (name.clone(), macros.to_vec()))
-        .collect::<Vec<_>>();
+    let mut ignored_proc_macros = Vec::new();
+    if config.expand_proc_macros() {
+        ignored_proc_macros.extend(config.ignored_proc_macros(None).iter().map(
+            |(name, macros)| {
+                let mut macros = macros.to_vec();
+                macros.sort();
+                macros.dedup();
+                (name.clone(), macros)
+            },
+        ));
+    }
     ignored_proc_macros.sort();
 
     Ok(SharedLoadConfig {
@@ -1694,7 +1691,11 @@ fn shared_load_config_from_config(
                 SharedAnalyzerProcMacroServerKey::None
             },
             ignored_proc_macros,
-            proc_macro_processes: u16::try_from(config.proc_macro_num_processes())?,
+            proc_macro_processes: if config.expand_proc_macros() {
+                u16::try_from(config.proc_macro_num_processes())?
+            } else {
+                0
+            },
         },
         prefill_caches: config.prefill_caches(),
         num_worker_threads: config.prime_caches_num_threads(),
@@ -3812,16 +3813,7 @@ struct SharedWorld {
 
 impl SharedWorld {
     fn new(config: &SharedAnalyzerDatabaseConfigKey) -> Self {
-        let mut host = AnalysisHost::new(config.lru_parse_query_capacity);
-        if !config.lru_query_capacities.is_empty() {
-            host.update_lru_capacities(
-                &config
-                    .lru_query_capacities
-                    .iter()
-                    .map(|(query, capacity)| (query.clone(), *capacity))
-                    .collect(),
-            );
-        }
+        let mut host = AnalysisHost::new(None);
         hir::db::set_expand_proc_attr_macros(
             host.raw_database_mut(),
             config.expand_proc_attr_macros,

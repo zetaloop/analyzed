@@ -271,8 +271,6 @@ pub struct SharedWorldKey {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct DatabaseConfigKey {
-    pub lru_parse_query_capacity: Option<u16>,
-    pub lru_query_capacities: Vec<(Box<str>, u16)>,
     pub expand_proc_attr_macros: bool,
 }
 

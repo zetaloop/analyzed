@@ -493,8 +493,6 @@ fn database_config_key_from_shared(
     key: ra_ap_rust_analyzer::SharedAnalyzerDatabaseConfigKey,
 ) -> DatabaseConfigKey {
     DatabaseConfigKey {
-        lru_parse_query_capacity: key.lru_parse_query_capacity,
-        lru_query_capacities: key.lru_query_capacities.into_iter().collect(),
         expand_proc_attr_macros: key.expand_proc_attr_macros,
     }
 }
