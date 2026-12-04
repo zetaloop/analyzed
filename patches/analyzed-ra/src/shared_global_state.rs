@@ -81,20 +81,7 @@ impl GlobalState {
             None,
             &|_| {},
         )?;
-        let (loader, task_pool, fmt_pool) = Self::spawn_threads(&config);
-        let deferred_task_queue = Self::task_queue();
-        let state = Self::initialize(
-            sender,
-            config,
-            session.runtime(),
-            loader,
-            task_pool,
-            fmt_pool,
-            deferred_task_queue,
-            crossbeam_channel::unbounded(),
-            crossbeam_channel::unbounded(),
-            crossbeam_channel::unbounded(),
-        );
+        let state = Self::initialize(sender, config, session.runtime());
         state.listen_workspace_updates();
         Ok(state)
     }
