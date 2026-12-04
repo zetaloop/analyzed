@@ -1,6 +1,7 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, VecDeque, hash_map::Entry},
     env, fmt,
+    hash::{Hash, Hasher},
     path::PathBuf,
     sync::{
         Arc, Condvar, LazyLock, Mutex, OnceLock, Weak,
@@ -26,8 +27,10 @@ use load_cargo::{
 };
 use lsp_types::Uri;
 use proc_macro_api::client::ProcMacroClient;
+pub use project_model::CargoConfig;
 use project_model::{
-    CargoConfig, ManifestPath, ProjectWorkspace, ProjectWorkspaceKind, WorkspaceBuildScripts,
+    CargoFeatures, InvocationStrategy, ManifestPath, ProjectWorkspace, ProjectWorkspaceKind,
+    WorkspaceBuildScripts,
 };
 use vfs::{AbsPathBuf, LineEndings, Vfs, VfsPath};
 
@@ -77,14 +80,14 @@ pub struct SharedAnalyzerRegistry {
 
 #[derive(Default)]
 struct SharedAnalyzerRegistryState {
-    worlds: BTreeMap<SharedAnalyzerWorldKey, SharedAnalyzerWorldEntry>,
-    views: BTreeMap<SharedAnalyzerBackendKey, SharedAnalyzerViewEntry>,
-    loads: BTreeMap<SharedAnalyzerWorkspaceLoadKey, Arc<SharedAnalyzerWorkspaceLoad>>,
-    operations: BTreeMap<
+    worlds: FxHashMap<SharedAnalyzerWorldKey, SharedAnalyzerWorldEntry>,
+    views: FxHashMap<SharedAnalyzerBackendKey, SharedAnalyzerViewEntry>,
+    loads: FxHashMap<SharedAnalyzerWorkspaceLoadKey, Arc<SharedAnalyzerWorkspaceLoad>>,
+    operations: FxHashMap<
         SharedAnalyzerWorldKey,
         VecDeque<(SharedAnalyzerBackendKey, Arc<SharedAnalyzerReload>)>,
     >,
-    normal_operations: BTreeMap<SharedAnalyzerWorldKey, Vec<Arc<SharedAnalyzerReload>>>,
+    normal_operations: FxHashMap<SharedAnalyzerWorldKey, Vec<Arc<SharedAnalyzerReload>>>,
 }
 
 struct SharedAnalyzerWorldEntry {
@@ -111,7 +114,7 @@ struct SharedAnalyzerViewEntry {
     view: WorkspaceView,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct SharedAnalyzerWorkspaceLoadKey {
     world: SharedAnalyzerWorldKey,
     project: String,
@@ -1479,48 +1482,39 @@ impl SharedAnalyzerGcCoordinator {
     }
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharedAnalyzerBackendKey {
     pub shared_world: SharedAnalyzerWorldKey,
     pub workspace_view: SharedAnalyzerViewKey,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharedAnalyzerWorldKey {
     pub cargo: SharedAnalyzerCargoConfigKey,
     pub database: SharedAnalyzerDatabaseConfigKey,
     pub load: SharedAnalyzerLoadKey,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharedAnalyzerDatabaseConfigKey {
     pub lru_parse_query_capacity: Option<u16>,
     pub lru_query_capacities: BTreeMap<Box<str>, u16>,
     pub expand_proc_attr_macros: bool,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct SharedAnalyzerCargoConfigKey {
-    pub all_targets: bool,
-    pub features: String,
-    pub target: Option<String>,
-    pub sysroot: Option<String>,
-    pub sysroot_src: Option<String>,
-    pub rustc_source: Option<String>,
-    pub extra_includes: Vec<String>,
-    pub cfg_overrides: String,
-    pub wrap_rustc_in_build_scripts: bool,
-    pub invocation_strategy: String,
-    pub run_build_script_command: String,
-    pub extra_args: Vec<String>,
-    pub extra_env: Vec<(String, Option<String>)>,
-    pub target_dir_config: String,
-    pub set_test: bool,
-    pub no_deps: bool,
-    pub metadata_extra_args: Vec<String>,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SharedAnalyzerCargoConfigKey(pub CargoConfig);
+
+impl Hash for SharedAnalyzerCargoConfigKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.config_path.hash(state);
+        self.0.target.hash(state);
+        self.0.extra_args.hash(state);
+        self.0.run_build_script_command.hash(state);
+    }
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharedAnalyzerLoadKey {
     pub load_out_dirs_from_check: bool,
     pub proc_macro_server: SharedAnalyzerProcMacroServerKey,
@@ -1528,14 +1522,14 @@ pub struct SharedAnalyzerLoadKey {
     pub proc_macro_processes: u16,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum SharedAnalyzerProcMacroServerKey {
     None,
     Sysroot,
     Explicit(String),
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharedAnalyzerViewKey {
     pub projects: Vec<String>,
     pub excluded_paths: Vec<String>,
@@ -1708,36 +1702,35 @@ fn shared_load_config_from_config(
 }
 
 fn cargo_config_key(config: &CargoConfig) -> SharedAnalyzerCargoConfigKey {
-    let mut extra_env = config
-        .extra_env
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect::<Vec<_>>();
-    extra_env.sort();
-
-    SharedAnalyzerCargoConfigKey {
-        all_targets: config.all_targets,
-        features: format!("{:?}", config.features),
-        target: config.target.clone(),
-        sysroot: config.sysroot.as_ref().map(|it| format!("{it:?}")),
-        sysroot_src: config.sysroot_src.as_ref().map(ToString::to_string),
-        rustc_source: config.rustc_source.as_ref().map(|it| format!("{it:?}")),
-        extra_includes: config
-            .extra_includes
-            .iter()
-            .map(ToString::to_string)
-            .collect(),
-        cfg_overrides: format!("{:?}", config.cfg_overrides),
-        wrap_rustc_in_build_scripts: config.wrap_rustc_in_build_scripts,
-        invocation_strategy: format!("{:?}", config.invocation_strategy),
-        run_build_script_command: format!("{:?}", config.run_build_script_command),
-        extra_args: config.extra_args.clone(),
-        extra_env,
-        target_dir_config: format!("{:?}", config.target_dir_config),
-        set_test: config.set_test,
-        no_deps: config.no_deps,
-        metadata_extra_args: config.metadata_extra_args.clone(),
+    let mut config = config.clone();
+    let CargoConfig {
+        features,
+        invocation_strategy,
+        run_build_script_command,
+        config_path: _,
+        all_targets: _,
+        target: _,
+        sysroot: _,
+        sysroot_src: _,
+        rustc_source: _,
+        extra_includes: _,
+        cfg_overrides: _,
+        wrap_rustc_in_build_scripts: _,
+        extra_args: _,
+        extra_env: _,
+        target_dir_config: _,
+        set_test: _,
+        no_deps: _,
+        metadata_extra_args: _,
+    } = &mut config;
+    if let CargoFeatures::Selected { features, .. } = features {
+        features.sort_unstable();
+        features.dedup();
     }
+    if run_build_script_command.is_none() {
+        *invocation_strategy = InvocationStrategy::PerWorkspace;
+    }
+    SharedAnalyzerCargoConfigKey(config)
 }
 
 #[derive(Clone, Debug)]

@@ -278,11 +278,12 @@ impl ServiceState {
 
     fn snapshot(&self) -> DaemonSnapshot {
         let registry = shared_analyzer_registry();
-        let backend_sessions = registry
+        let mut backend_sessions = registry
             .backend_snapshots()
             .into_iter()
             .map(backend_snapshot_from_shared)
             .collect::<Vec<_>>();
+        backend_sessions.sort_by(|a, b| a.key.cmp(&b.key));
         let workspaces = backend_sessions
             .iter()
             .map(|backend| backend.workspace_loads.as_ref().map(Vec::len))
@@ -501,24 +502,50 @@ fn database_config_key_from_shared(
 fn cargo_config_key_from_shared(
     key: ra_ap_rust_analyzer::SharedAnalyzerCargoConfigKey,
 ) -> CargoConfigKey {
+    let ra_ap_rust_analyzer::shared_analyzer::CargoConfig {
+        config_path,
+        all_targets,
+        features,
+        target,
+        sysroot,
+        sysroot_src,
+        rustc_source,
+        extra_includes,
+        cfg_overrides,
+        wrap_rustc_in_build_scripts,
+        invocation_strategy,
+        run_build_script_command,
+        extra_args,
+        extra_env,
+        target_dir_config,
+        set_test,
+        no_deps,
+        metadata_extra_args,
+    } = key.0;
+    let mut extra_env: Vec<_> = extra_env.into_iter().collect();
+    extra_env.sort_unstable();
     CargoConfigKey {
-        all_targets: key.all_targets,
-        features: key.features,
-        target: key.target,
-        sysroot: key.sysroot,
-        sysroot_src: key.sysroot_src,
-        rustc_source: key.rustc_source,
-        extra_includes: key.extra_includes,
-        cfg_overrides: key.cfg_overrides,
-        wrap_rustc_in_build_scripts: key.wrap_rustc_in_build_scripts,
-        invocation_strategy: key.invocation_strategy,
-        run_build_script_command: key.run_build_script_command,
-        extra_args: key.extra_args,
-        extra_env: key.extra_env,
-        target_dir_config: key.target_dir_config,
-        set_test: key.set_test,
-        no_deps: key.no_deps,
-        metadata_extra_args: key.metadata_extra_args,
+        config_path: config_path.map(|path| path.to_string()),
+        all_targets,
+        features: format!("{features:?}"),
+        target,
+        sysroot: sysroot.map(|it| format!("{it:?}")),
+        sysroot_src: sysroot_src.map(|it| it.to_string()),
+        rustc_source: rustc_source.map(|it| format!("{it:?}")),
+        extra_includes: extra_includes
+            .into_iter()
+            .map(|it| it.to_string())
+            .collect(),
+        cfg_overrides: format!("{cfg_overrides:?}"),
+        wrap_rustc_in_build_scripts,
+        invocation_strategy: format!("{invocation_strategy:?}"),
+        run_build_script_command: format!("{run_build_script_command:?}"),
+        extra_args,
+        extra_env,
+        target_dir_config: format!("{target_dir_config:?}"),
+        set_test,
+        no_deps,
+        metadata_extra_args,
     }
 }
 

@@ -278,6 +278,7 @@ pub struct DatabaseConfigKey {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct CargoConfigKey {
+    pub config_path: Option<String>,
     pub all_targets: bool,
     pub features: String,
     pub target: Option<String>,
