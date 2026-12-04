@@ -3001,6 +3001,20 @@ impl SharedAnalyzerRuntime {
         let _base_files = base_file_access
             .lock()
             .map_err(|error| anyhow::format_err!("shared base-file mutex is poisoned: {error}"))?;
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|file| (normalize_vfs_path(&file.path), file))
+            .collect();
+        {
+            let world =
+                self.session.world.lock().map_err(|error| {
+                    anyhow::format_err!("shared world mutex is poisoned: {error}")
+                })?;
+            if !world.base_files_changed(self.workspace_indexes(), &files) {
+                self.refresh_session_cache(&world);
+                return Ok(());
+            }
+        }
         let _write = self.session.access.write(Some(self.session_id()));
         let mut world = self
             .session
@@ -4501,10 +4515,59 @@ impl SharedWorld {
         (source_roots, change)
     }
 
+    fn base_file_workspaces(
+        &self,
+        workspaces: &[usize],
+        path: &VfsPath,
+        normalized: &VfsPath,
+        key: &str,
+    ) -> Vec<usize> {
+        self.loaded_workspaces
+            .iter()
+            .enumerate()
+            .filter_map(|(index, workspace)| {
+                (workspace._vfs.file_id(key).is_some()
+                    || source_root_for_path(&workspace.input.source_root_config, path).is_some()
+                    || source_root_for_path(&workspace.input.source_root_config, normalized)
+                        .is_some()
+                    || (workspaces.contains(&index)
+                        && common_path_prefix_len(key, &workspace.root_path)
+                            == workspace.root_path.len()))
+                .then_some(index)
+            })
+            .collect()
+    }
+
+    fn base_files_changed(
+        &self,
+        workspaces: &[usize],
+        files: &[(VfsPath, SharedBaseFileChange)],
+    ) -> bool {
+        let db = self.host.raw_database();
+        files.iter().any(|(normalized, file)| {
+            let key = normalized.to_string();
+            let mut existing = None;
+            for index in self.base_file_workspaces(workspaces, &file.path, normalized, &key) {
+                let workspace = &self.loaded_workspaces[index];
+                let id = workspace._vfs.file_id(&key);
+                if id.is_some_and(|id| workspace._vfs.exists(id)) != file.exists
+                    || id.and_then(|id| workspace.line_endings.get(&id).copied())
+                        != file.line_endings
+                {
+                    return true;
+                }
+                existing = existing.or(id);
+            }
+            existing.is_some_and(|id| {
+                db.file_text(id).text(db).as_ref() != file.text.as_deref().unwrap_or_default()
+            })
+        })
+    }
+
     fn apply_base_file_changes(
         &mut self,
         workspaces: &[usize],
-        files: Vec<SharedBaseFileChange>,
+        files: Vec<(VfsPath, SharedBaseFileChange)>,
     ) -> anyhow::Result<bool> {
         let revision = self.host.raw_database().nonce_and_revision().1;
         let mut change = ChangeWithProcMacros::default();
@@ -4513,39 +4576,20 @@ impl SharedWorld {
         let mut source_roots_changed = false;
         let mut affected_workspaces = BTreeSet::new();
 
-        for file in files {
+        for (normalized_path, file) in files {
             let path = &file.path;
-            let normalized_path = normalize_vfs_path(path);
             let file_key = normalized_path.to_string();
-            let file_id = self
-                .loaded_workspaces
+            let workspace_indexes =
+                self.base_file_workspaces(workspaces, path, &normalized_path, &file_key);
+            let file_id = workspace_indexes
                 .iter()
-                .find_map(|workspace| workspace._vfs.file_id(&file_key));
-            let mut workspace_indexes = self
-                .loaded_workspaces
-                .iter()
-                .enumerate()
-                .filter_map(|(index, workspace)| {
-                    let classified =
-                        source_root_for_path(&workspace.input.source_root_config, path).is_some()
-                            || source_root_for_path(
-                                &workspace.input.source_root_config,
-                                &normalized_path,
-                            )
-                            .is_some();
-                    let in_view_root = workspaces.contains(&index)
-                        && common_path_prefix_len(&file_key, &workspace.root_path)
-                            == workspace.root_path.len();
-                    (workspace._vfs.file_id(&file_key).is_some() || classified || in_view_root)
-                        .then_some(index)
-                })
-                .collect::<Vec<_>>();
+                .find_map(|&idx| self.loaded_workspaces[idx]._vfs.file_id(&file_key));
             if workspace_indexes.is_empty() || (file_id.is_none() && !file.exists) {
                 continue;
             }
             let file_id = file_id.unwrap_or_else(|| self.base_file_ids.resolve(file_key.clone()));
 
-            for index in workspace_indexes.drain(..) {
+            for index in workspace_indexes {
                 let workspace = &mut self.loaded_workspaces[index];
                 if workspace._vfs.exists(file_id) != file.exists {
                     let files = Arc::make_mut(&mut workspace._vfs);
