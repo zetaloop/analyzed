@@ -50,7 +50,7 @@ const TARGETS: &[TargetSpec] = &[
         triple: "x86_64-unknown-linux-gnu",
         runner: "ubuntu-latest",
         container: Some("quay.io/pypa/manylinux_2_28_x86_64"),
-        features: &[],
+        features: &["jemalloc"],
         rustflags: &[],
         pgo: true,
     },
@@ -58,7 +58,7 @@ const TARGETS: &[TargetSpec] = &[
         triple: "aarch64-unknown-linux-gnu",
         runner: "ubuntu-24.04-arm",
         container: Some("quay.io/pypa/manylinux_2_28_aarch64"),
-        features: &[],
+        features: &["jemalloc"],
         rustflags: &[],
         pgo: true,
     },
@@ -66,13 +66,13 @@ const TARGETS: &[TargetSpec] = &[
         triple: "arm-unknown-linux-gnueabihf",
         runner: "ubuntu-latest",
         container: Some("debian:10"),
-        features: &[],
+        features: &["jemalloc"],
         rustflags: &[],
         pgo: false,
     },
     TargetSpec {
         triple: "x86_64-apple-darwin",
-        runner: "macos-14",
+        runner: "macos-15",
         container: None,
         features: &[],
         rustflags: &[],
@@ -80,7 +80,7 @@ const TARGETS: &[TargetSpec] = &[
     },
     TargetSpec {
         triple: "aarch64-apple-darwin",
-        runner: "macos-14",
+        runner: "macos-15",
         container: None,
         features: &[],
         rustflags: &[],
@@ -90,7 +90,7 @@ const TARGETS: &[TargetSpec] = &[
         triple: "x86_64-unknown-linux-musl",
         runner: "ubuntu-latest",
         container: Some("rust:alpine"),
-        features: &[],
+        features: &["jemalloc"],
         // the dynamic musl link needs lld under the alpine clang toolchain
         rustflags: &["-Clink-arg=-fuse-ld=lld", "-Ctarget-feature=-crt-static"],
         pgo: false,
@@ -109,7 +109,7 @@ pub(crate) fn run(sh: &Shell, training_dir: Option<PathBuf>) -> anyhow::Result<(
         .spec
         .triple
         .ends_with("-apple-darwin")
-        .then(|| sh.push_env("MACOSX_DEPLOYMENT_TARGET", "14.0"));
+        .then(|| sh.push_env("MACOSX_DEPLOYMENT_TARGET", "15.0"));
 
     build(sh, &target, training_dir)?;
     package(&target, &dist, env!("CARGO_PKG_VERSION"))
