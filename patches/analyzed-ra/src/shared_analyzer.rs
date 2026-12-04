@@ -3183,6 +3183,15 @@ fn strip_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
     path
 }
 
+fn write_overlay_text(db: &mut dyn SourceDatabase, file: FileId, root: SourceRootId, text: &str) {
+    let durability = if db.source_root(root).source_root(db).is_library {
+        Durability::HIGH
+    } else {
+        Durability::LOW
+    };
+    db.set_file_text_with_durability(file, text, durability);
+}
+
 pub(crate) fn path_key(path: &VfsPath) -> String {
     normalize_vfs_path(path).to_string()
 }
@@ -5244,24 +5253,21 @@ impl SharedWorld {
         let source_roots = self.overlay_source_roots()?;
         let mut change = ChangeWithProcMacros::default();
         change.set_crate_graph(self.overlay_crate_graph()?);
-
+        self.apply_source_roots(source_roots);
+        let db = self.host.raw_database_mut();
         for file_id in removed_file_ids {
             self.applied_overlay_files.remove(&file_id);
-            change.change_file(file_id, None);
+            let root = db.file_source_root(file_id).source_root_id(db);
+            write_overlay_text(db, file_id, root, "");
         }
 
-        let mut added_files = Vec::new();
         for overlay in self.session_overlays.values() {
             for file in overlay.files_by_path.values() {
-                if !self.applied_overlay_files.contains(&file.overlay_file) {
-                    added_files.push(file.overlay_file);
-                    change.change_file(file.overlay_file, Some(file.text.to_string()));
+                if self.applied_overlay_files.insert(file.overlay_file) {
+                    write_overlay_text(db, file.overlay_file, file.base_source_root, &file.text);
                 }
             }
         }
-        self.applied_overlay_files.extend(added_files);
-
-        self.apply_source_roots(source_roots);
         self.host.apply_change(change);
         Ok(())
     }
