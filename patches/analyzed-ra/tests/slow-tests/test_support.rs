@@ -11,6 +11,16 @@ pub(crate) fn lines_match(expected: &str, actual: &str) -> bool {
     crate::support::_original_lines_match(&expected, actual)
 }
 
+pub(crate) fn run_ssr(path: &std::path::Path, args: &[&str]) {
+    use ra_ap_rust_analyzer::cli::flags::{RustAnalyzer, RustAnalyzerCmd};
+
+    let args = args.iter().map(Into::into).collect();
+    let RustAnalyzerCmd::Ssr(command) = RustAnalyzer::from_vec(args).unwrap().subcommand else {
+        panic!("expected ssr command")
+    };
+    command.run_in(path).unwrap();
+}
+
 pub(crate) fn normalize_uri(mut uri: String) -> String {
     let Some(path_start) = uri.find("file://").map(|index| index + "file://".len()) else {
         return uri;

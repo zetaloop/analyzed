@@ -33,6 +33,19 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     };
     sources.edit("src/config.rs", patch_config_source)?;
     sources.edit("src/discover.rs", patch_discover_source)?;
+    sources.edit("src/cli/ssr.rs", |source| {
+        source.select(item("Ssr::run").body())?.extract(
+            "pub fn run_in(self, path: &std::path::Path) -> anyhow::Result<()>",
+            &["&std::env::current_dir()?"],
+        )?;
+        source
+            .select(
+                item("Ssr::run_in")
+                    .call("load_workspace_at")
+                    .argument("root"),
+            )?
+            .set_value("path")
+    })?;
     sources.edit("src/diagnostics.rs", patch_diagnostics_source)?;
     sources.edit("src/global_state.rs", patch_global_state_source)?;
     let pool = sources.read("src/task_pool.rs")?;
@@ -946,6 +959,29 @@ fn patch_slow_tests(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
                 .redirect("crate::test_support::skip_slow_tests")
         })?;
     }
+    sources.edit(slow_tests.join("cli.rs"), |source| {
+        let test = item("ssr_preserves_crlf");
+        let args = r#override::Declaration::parse("fn args(&mut self, args: A)", source.edition())?;
+        let arguments = source
+            .select(
+                test.clone()
+                    .call("args")
+                    .declared_by(&args)
+                    .argument("args"),
+            )?
+            .text();
+        let output = test.clone().binding("output");
+        source.select(output.clone())?.set_value(&format!(
+            "crate::test_support::run_ssr(dir.path().as_std_path(), &{arguments})"
+        ))?;
+        source.select(output)?.set_binding("()")?;
+        source
+            .select(test.body().region(
+                root().macro_call("assert").before(),
+                root().macro_call("assert_eq").before(),
+            ))?
+            .remove()
+    })?;
     sources.edit(slow_tests.join("support.rs"), |source| {
         source
             .select(root().import("main_loop"))?
