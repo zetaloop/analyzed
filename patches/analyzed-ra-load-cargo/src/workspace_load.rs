@@ -127,25 +127,6 @@ pub fn source_roots_for_files(
         .collect()
 }
 
-pub(crate) fn load_crate_graph_into_db(
-    crate_graph: CrateGraphBuilder,
-    proc_macros: ProcMacrosBuilder,
-    source_root_config: SourceRootConfig,
-    vfs: &mut vfs::Vfs,
-    receiver: &Receiver<vfs::loader::Message>,
-    db: &mut RootDatabase,
-) {
-    let mut analysis_change = ChangeWithProcMacros::default();
-    db.enable_proc_attr_macros();
-    load_files(vfs, receiver, |_, id, text| {
-        analysis_change.change_file(id, Some(text))
-    });
-    analysis_change.set_roots(source_root_config.partition(vfs));
-    analysis_change.set_crate_graph(crate_graph);
-    analysis_change.set_proc_macros(proc_macros);
-    db.apply_change(analysis_change);
-}
-
 fn log_proc_macro_server(
     workspace: &ProjectWorkspace,
     proc_macro_server: &Option<Result<ProcMacroClient, ProcMacroLoadingError>>,
