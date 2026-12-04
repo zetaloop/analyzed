@@ -2959,7 +2959,7 @@ impl SharedAnalyzerRuntime {
         }
 
         if let Some(overlay) = world.session_overlays.get(&self.session_id()) {
-            for key in overlay.open_files.keys() {
+            for key in &overlay.open_files {
                 let Some(file) = overlay.files_by_path.get(key) else {
                     continue;
                 };
@@ -2968,7 +2968,7 @@ impl SharedAnalyzerRuntime {
                         file.display_path.clone(),
                         file.base_source_root,
                         false,
-                        file.text.clone(),
+                        file.text.to_string(),
                     ));
                 }
             }
@@ -3324,7 +3324,7 @@ pub(crate) struct SharedBaseFileChange {
 #[derive(Clone, Debug, Default)]
 struct ActiveSessionOverlay {
     workspaces: Vec<usize>,
-    open_files: BTreeMap<String, OpenOverlayFile>,
+    open_files: BTreeSet<String>,
     files_by_path: BTreeMap<String, ActiveOverlayFile>,
     path_by_file: BTreeMap<FileId, String>,
     crates: BTreeMap<ide::Crate, FileId>,
@@ -3351,17 +3351,12 @@ impl ActiveSessionOverlay {
     }
 }
 
-#[derive(Clone, Debug)]
-struct OpenOverlayFile {
-    text: String,
-}
-
 struct PreparedOverlayFile {
     base_file: Option<FileId>,
     base_source_root: SourceRootId,
     path: VfsPath,
     display_path: VfsPath,
-    text: String,
+    text: triomphe::Arc<str>,
     line_endings: LineEndings,
     is_open: bool,
 }
@@ -3377,7 +3372,7 @@ struct ActiveOverlayFile {
     base_source_root: SourceRootId,
     path: VfsPath,
     display_path: VfsPath,
-    text: String,
+    text: triomphe::Arc<str>,
     line_endings: LineEndings,
 }
 
@@ -4958,7 +4953,7 @@ impl SharedWorld {
             && files.iter().all(|(path, _, _)| {
                 overlay
                     .open_files
-                    .contains_key(&path_key(&normalize_vfs_path(path)))
+                    .contains(&path_key(&normalize_vfs_path(path)))
             })
     }
 
@@ -4975,17 +4970,12 @@ impl SharedWorld {
         let mut changed = false;
         for (path, text, line_endings) in files {
             let key = path_key(&normalize_vfs_path(&path));
-            let open = overlay
-                .open_files
-                .get_mut(&key)
-                .expect("shared analyzer open overlay file must exist");
             let file = overlay
                 .files_by_path
                 .get_mut(&key)
                 .expect("shared analyzer overlay file must exist");
-            if file.text != text {
-                open.text.clone_from(&text);
-                file.text = text.clone();
+            if file.text.as_ref() != text {
+                file.text = triomphe::Arc::from(text.as_str());
                 change.change_file(file.overlay_file, Some(text));
                 changed = true;
             }
@@ -5012,7 +5002,7 @@ impl SharedWorld {
         let db = self.host.raw_database();
         let overlay_needed = files.iter().filter(|file| file.is_open).any(|file| {
             file.base_file.is_none_or(|base_file| {
-                db.file_text(base_file).text(db).as_ref() != file.text.as_str()
+                db.file_text(base_file).text(db) != &file.text
                     || self.base_line_endings(workspaces, base_file) != Some(file.line_endings)
             })
         });
@@ -5040,14 +5030,7 @@ impl SharedWorld {
                     || active.display_path != file.display_path
                     || active.base_source_root != file.base_source_root
             });
-            let open_changed = if file.is_open {
-                old_overlay
-                    .open_files
-                    .get(&key)
-                    .is_none_or(|open| open.text != file.text)
-            } else {
-                old_overlay.open_files.contains_key(&key)
-            };
+            let open_changed = old_overlay.open_files.contains(&key) != file.is_open;
             active_changed || open_changed
         })
     }
@@ -5066,7 +5049,7 @@ impl SharedWorld {
         let db = self.host.raw_database();
         let overlay_needed = files.iter().filter(|file| file.is_open).any(|file| {
             file.base_file.is_none_or(|base_file| {
-                db.file_text(base_file).text(db).as_ref() != file.text.as_str()
+                db.file_text(base_file).text(db) != &file.text
                     || self.base_line_endings(workspaces, base_file) != Some(file.line_endings)
             })
         });
@@ -5103,12 +5086,7 @@ impl SharedWorld {
                 self.applied_overlay_files.remove(&overlay_file);
             }
             if file.is_open {
-                overlay.open_files.insert(
-                    key.clone(),
-                    OpenOverlayFile {
-                        text: file.text.clone(),
-                    },
-                );
+                overlay.open_files.insert(key.clone());
             }
             overlay.path_by_file.insert(overlay_file, key.clone());
             overlay.files_by_path.insert(
@@ -5210,7 +5188,7 @@ impl SharedWorld {
                     base_source_root,
                     path,
                     display_path: display_path.clone(),
-                    text: text.clone(),
+                    text: triomphe::Arc::from(text.as_str()),
                     line_endings: *line_endings,
                     is_open: true,
                 });
@@ -5220,7 +5198,7 @@ impl SharedWorld {
             let Some(base_file) = base_file else {
                 continue;
             };
-            let text = db.file_text(base_file).text(db).to_string();
+            let text = db.file_text(base_file).text(db).clone();
             let line_endings = self
                 .base_line_endings(workspaces, base_file)
                 .unwrap_or(LineEndings::Unix);
@@ -5277,7 +5255,7 @@ impl SharedWorld {
             for file in overlay.files_by_path.values() {
                 if !self.applied_overlay_files.contains(&file.overlay_file) {
                     added_files.push(file.overlay_file);
-                    change.change_file(file.overlay_file, Some(file.text.clone()));
+                    change.change_file(file.overlay_file, Some(file.text.to_string()));
                 }
             }
         }
@@ -5296,11 +5274,11 @@ impl SharedWorld {
                 let files = overlay
                     .open_files
                     .iter()
-                    .filter_map(|(key, open)| {
+                    .filter_map(|key| {
                         let file = overlay.files_by_path.get(key)?;
                         Some((
                             file.display_path.clone(),
-                            open.text.clone(),
+                            file.text.to_string(),
                             file.line_endings,
                         ))
                     })
