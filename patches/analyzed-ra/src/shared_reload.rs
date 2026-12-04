@@ -838,19 +838,17 @@ impl GlobalState {
         }
         self.proc_macro_operation = Some(self.shared.operation_token());
         let Some(request) = self.shared.proc_macro_load_request() else {
-            self.handle_task(
-                &mut Vec::new(),
-                Task::LoadProcMacros(ProcMacroProgress::Begin),
-            );
-            self.handle_task(
-                &mut Vec::new(),
-                Task::LoadProcMacros(ProcMacroProgress::End(
-                    crate::shared_analyzer::SharedProcMacroLoadResponse {
-                        generation: self.shared.workspace_generation(),
-                        workspaces: Vec::new(),
-                    },
-                )),
-            );
+            let response = crate::shared_analyzer::SharedProcMacroLoadResponse {
+                generation: self.shared.workspace_generation(),
+                workspaces: Vec::new(),
+            };
+            let sender = &self.task_pool.handle.sender;
+            sender
+                .send(Task::LoadProcMacros(ProcMacroProgress::Begin))
+                .unwrap();
+            sender
+                .send(Task::LoadProcMacros(ProcMacroProgress::End(response)))
+                .unwrap();
             return;
         };
         self.task_pool
