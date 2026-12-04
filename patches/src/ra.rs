@@ -464,7 +464,12 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
 }
 
 fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<dyn Error>> {
-    for import in ["SourceDatabase", "file_id_to_url", "url_to_file_id"] {
+    for import in [
+        "SourceDatabase",
+        "FetchWorkspaceResponse",
+        "file_id_to_url",
+        "url_to_file_id",
+    ] {
         source.select(root().import(import))?.remove()?;
     }
     let spawn = pool.declaration(
@@ -494,7 +499,6 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
     ))?;
     source.select(item("Event"))?.set_visibility("pub(crate)")?;
     for variant in [
-        "FetchedWorkspace(FetchWorkspaceResponse)",
         "SharedReloadReady(crate::shared_analyzer::SharedAnalyzerOperationToken)",
         "SharedRebuildReady(crate::shared_analyzer::SharedAnalyzerOperationToken)",
         "SharedBuildDataReady(String, crate::shared_analyzer::SharedAnalyzerOperationToken)",
@@ -639,15 +643,16 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
                 .call("url_to_file_id"),
         )?
         .set_value("self.shared.base_url_to_file_id(&diag.url)")?;
-    for field in [
-        "shared: self.shared.clone()",
-        "reload_id: None",
-        "adopted: false",
-    ] {
-        source
-            .select(item("GlobalState::handle_task").record("FetchWorkspaceResponse"))?
-            .add_field(field)?;
-    }
+    let end = item("GlobalState::handle_task").arm("ProjectWorkspaceProgress::End");
+    source
+        .select(end.clone().pattern("ProjectWorkspaceProgress::End"))?
+        .set_binding("ProjectWorkspaceProgress::End(resp)")?;
+    source
+        .select(
+            end.body()
+                .region(root().binding("resp").after(), root().end()),
+        )?
+        .retain()?;
     for field in [
         "rebuild_id: self.build_data_rebuild_id",
         "reload: self.build_data_reload",
@@ -718,6 +723,14 @@ fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     for import in ["mem", "ChangeWithProcMacros", "ProcMacroClient"] {
         source.select(root().import(import))?.remove()?;
     }
+    source.describe("ProjectWorkspaceProgress::End(workspaces, force_crate_graph_reload)")?;
+    let end = item("ProjectWorkspaceProgress").variant("End");
+    source
+        .select(end.clone().field("workspaces"))?
+        .set_type("FetchWorkspaceResponse")?;
+    source
+        .select(end.field("force_crate_graph_reload"))?
+        .remove()?;
     source.describe("ProcMacroProgress::End(change)")?;
     source
         .select(item("ProcMacroProgress").variant("End").field("change"))?
@@ -771,12 +784,20 @@ fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     source
         .select(root().import("ProcMacroLoadingError"))?
         .remove()?;
-    for name in ["fetch_workspaces", "fetch_build_data"] {
-        source.select(item(name))?.rename(&format!("_{name}"))?;
+    source
+        .select(item("GlobalState::fetch_workspaces"))?
+        .remove()?;
+    for import in [
+        "AbsPathBuf",
+        "DiscoverProjectParam",
+        "LinkedProject",
+        "debug",
+    ] {
+        source.select(root().import(import))?.remove()?;
     }
     source
-        .select(item("_fetch_workspaces"))?
-        .add_attribute("#[allow(dead_code)]")?;
+        .select(item("GlobalState::fetch_build_data"))?
+        .rename("_fetch_build_data")?;
     source
         .select(item("reload_flycheck"))?
         .set_visibility("pub(crate)")?;

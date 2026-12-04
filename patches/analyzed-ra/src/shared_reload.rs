@@ -259,7 +259,7 @@ impl GlobalState {
                 let Some(response) = response else {
                     return;
                 };
-                _ = sender.send(Task::FetchedWorkspace(response));
+                _ = sender.send(Task::FetchWorkspace(ProjectWorkspaceProgress::End(response)));
             });
     }
 

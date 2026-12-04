@@ -410,22 +410,6 @@ impl crate::global_state::GlobalState {
 
     pub(crate) fn handle_shared_task(&mut self, task: super::Task) -> Option<Duration> {
         match task {
-            super::Task::FetchedWorkspace(resp) => {
-                self.fetch_workspaces_queue.op_completed(resp);
-                if let Err(e) = self.fetch_workspace_error() {
-                    tracing::error!("FetchWorkspaceError: {e}");
-                }
-                self.wants_to_switch = Some("fetched workspace".to_owned());
-                self.diagnostics.clear_check_all();
-                self.report_progress(
-                    "Fetching",
-                    crate::lsp::utils::Progress::End,
-                    None,
-                    None,
-                    None,
-                );
-                None
-            }
             super::Task::SharedReloadReady(operation) => {
                 self.handle_shared_reload_ready(operation);
                 None
