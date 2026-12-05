@@ -151,7 +151,7 @@ impl GlobalStateSnapshot {
         let shared = self.shared.clone();
         let snapshot = StdArc::new(move || {
             let shared = shared.clone();
-            let analysis = shared.try_analysis().ok()?;
+            let analysis = shared.try_analysis(false).ok()?;
             Some(GlobalStateSnapshot {
                 config: config.clone(),
                 check_fixes: check_fixes.clone(),

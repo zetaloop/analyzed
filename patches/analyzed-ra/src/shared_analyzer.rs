@@ -202,6 +202,7 @@ struct SharedWorldAccess {
 #[derive(Default)]
 struct SharedWorldAccessState {
     readers: BTreeMap<u64, usize>,
+    foreground: usize,
     pending_writers: BTreeMap<Option<u64>, usize>,
     foreign_epochs: BTreeMap<u64, u64>,
 }
@@ -210,6 +211,7 @@ pub(crate) struct SharedAnalyzerReadPermit {
     access: Arc<SharedWorldAccess>,
     session_id: u64,
     foreign_epoch: u64,
+    foreground: bool,
 }
 
 struct SharedAnalyzerWritePermit {
@@ -218,23 +220,26 @@ struct SharedAnalyzerWritePermit {
 }
 
 impl SharedWorldAccess {
-    fn read(self: &Arc<Self>, session_id: u64) -> SharedAnalyzerReadPermit {
+    fn read(self: &Arc<Self>, session_id: u64, foreground: bool) -> SharedAnalyzerReadPermit {
         let mut state = self
             .state
             .lock()
             .expect("shared world access mutex poisoned");
-        while state.read_is_blocked(session_id) {
+        while state.read_is_blocked(session_id) || (foreground && !state.pending_writers.is_empty())
+        {
             state = self
                 .ready
                 .wait(state)
                 .expect("shared world access mutex poisoned");
         }
         *state.readers.entry(session_id).or_default() += 1;
+        state.foreground += usize::from(foreground);
         let foreign_epoch = *state.foreign_epochs.entry(session_id).or_default();
         SharedAnalyzerReadPermit {
             access: Arc::clone(self),
             session_id,
             foreign_epoch,
+            foreground,
         }
     }
 
@@ -271,6 +276,13 @@ impl SharedWorldAccess {
             access: Arc::clone(self),
             owner,
         };
+        // Synchronous handlers run in the main loop and have no cancellation response.
+        while state.foreground != 0 {
+            state = self
+                .ready
+                .wait(state)
+                .expect("shared world access mutex poisoned");
+        }
         let has_foreign_readers = state
             .readers
             .iter()
@@ -323,6 +335,7 @@ impl SharedWorldAccessState {
 impl Drop for SharedAnalyzerReadPermit {
     fn drop(&mut self) {
         let mut state = self.state();
+        state.foreground -= usize::from(self.foreground);
         let count = state
             .readers
             .get_mut(&self.session_id)
@@ -1757,7 +1770,7 @@ pub(crate) struct SharedAnalyzerPendingAnalysis {
 
 impl SharedAnalyzerPendingAnalysis {
     pub(crate) fn activate(&self) -> ide::Cancellable<Analysis> {
-        self.runtime.try_analysis()
+        self.runtime.try_analysis(false)
     }
 
     pub(crate) fn activate_snapshot(
@@ -2769,16 +2782,16 @@ impl SharedAnalyzerRuntime {
     }
 
     pub(crate) fn analysis(&self) -> Analysis {
-        self.try_analysis()
+        self.try_analysis(true)
             .expect("main loop must own an active session")
     }
 
-    pub(crate) fn try_analysis(&self) -> ide::Cancellable<Analysis> {
+    pub(crate) fn try_analysis(&self, foreground: bool) -> ide::Cancellable<Analysis> {
         if !self.session.active.load(Ordering::SeqCst) {
             return Err(ide_db::base_db::salsa::Cancelled::Local);
         }
         let gc = ide_db::gc::Activity::enter();
-        let read = self.session.access.read(self.session_id());
+        let read = self.session.access.read(self.session_id(), foreground);
         let (analysis, snapshot) = self.analysis_snapshot(read.foreign_epoch(), gc.clone())?;
         Ok(analysis.with_guard(SharedAnalyzerAnalysisGuard {
             _world: read,
@@ -3003,7 +3016,7 @@ impl SharedAnalyzerRuntime {
             .overlay_update
             .lock()
             .expect("shared overlay update mutex poisoned");
-        let _read = self.session.access.read(self.session_id());
+        let _read = self.session.access.read(self.session_id(), false);
         let files = {
             let world =
                 self.session.world.lock().map_err(|error| {
