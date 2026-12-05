@@ -1966,7 +1966,13 @@ impl Drop for SharedAnalyzerRuntimeSession {
             true
         });
         if !removed {
-            let _write = self.access.write(Some(self.id));
+            let _write = self.access.write_overlay(self.id, || {
+                self.world
+                    .lock()
+                    .expect("shared world mutex poisoned")
+                    .host
+                    .trigger_cancellation();
+            });
             if let Ok(mut world) = self.world.lock()
                 && world.unregister_session(self.id)
             {
