@@ -495,7 +495,7 @@ pub(crate) fn prime_caches(
     pending: &crate::shared_analyzer::SharedAnalyzerPendingAnalysis,
     f: impl FnOnce(ide::Analysis) -> ide::Cancellable<()>,
 ) -> ide::Cancellable<()> {
-    let (analysis, snapshot) = pending.activate_snapshot();
+    let (analysis, snapshot) = pending.activate_snapshot()?;
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| f(analysis)));
     if snapshot.replayable() {
         return Err(ide_db::base_db::salsa::Cancelled::Local);
@@ -513,16 +513,21 @@ pub(crate) fn discover_tests(
     + Send
     + std::panic::UnwindSafe
     + 'static,
-) -> impl FnOnce() -> super::Task + Send + std::panic::UnwindSafe + 'static {
-    move || {
-        let snapshot = snapshot.activate();
+) -> impl FnOnce(Sender<super::Task>) + Send + std::panic::UnwindSafe + 'static {
+    move |sender| {
+        let Ok(snapshot) = snapshot.activate() else {
+            return;
+        };
         let replay = snapshot.replay();
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| f(snapshot)));
         if replay.replayable() {
-            return super::Task::RetryDiscoverTests(subscriptions);
+            _ = sender.send(super::Task::RetryDiscoverTests(subscriptions));
+            return;
         }
         match result {
-            Ok(task) => task,
+            Ok(task) => {
+                _ = sender.send(task);
+            }
             Err(payload) => std::panic::resume_unwind(payload),
         }
     }
@@ -537,7 +542,9 @@ pub(crate) fn check_if_indexed(
     + 'static,
 ) -> impl FnOnce(Sender<super::Task>) + Send + std::panic::UnwindSafe + 'static {
     move |sender| {
-        let snapshot = snapshot.activate();
+        let Ok(snapshot) = snapshot.activate() else {
+            return;
+        };
         let replay = snapshot.replay();
         let (pending, tasks) = crossbeam_channel::unbounded();
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| f(snapshot, pending)));
@@ -566,7 +573,9 @@ pub(crate) fn check_proc_macro_sources(
     + 'static,
 ) -> impl FnOnce(Sender<super::Task>) + Send + std::panic::UnwindSafe + 'static {
     move |sender| {
-        let (analysis, snapshot) = analysis.0.activate_snapshot();
+        let Ok((analysis, snapshot)) = analysis.0.activate_snapshot() else {
+            return;
+        };
         let (pending, tasks) = crossbeam_channel::unbounded();
         let result =
             std::panic::catch_unwind(AssertUnwindSafe(|| f(AssertUnwindSafe(analysis), pending)));
@@ -593,7 +602,9 @@ pub(crate) fn fetch_native_diagnostics(
     kind: super::NativeDiagnosticsFetchKind,
 ) -> Vec<(FileId, Vec<lsp_types::Diagnostic>)> {
     let semantic = matches!(kind, super::NativeDiagnosticsFetchKind::Semantic);
-    let mut snapshot = pending.0.activate();
+    let Ok(mut snapshot) = pending.0.activate() else {
+        return Vec::new();
+    };
     loop {
         let replay = snapshot.replay();
         let diagnostics = crate::diagnostics::_fetch_native_diagnostics(

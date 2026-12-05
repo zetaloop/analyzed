@@ -31,14 +31,14 @@ impl Clone for PendingGlobalStateSnapshot {
 }
 
 impl PendingGlobalStateSnapshot {
-    pub(crate) fn activate(&self) -> GlobalStateSnapshot {
-        (self.snapshot.0)(self.analysis.activate())
+    pub(crate) fn activate(&self) -> ide::Cancellable<GlobalStateSnapshot> {
+        Ok((self.snapshot.0)(self.analysis.activate()?))
     }
 }
 
 #[derive(Clone)]
 pub(crate) struct SnapshotReplay {
-    snapshot: StdArc<dyn Fn() -> GlobalStateSnapshot + Send + Sync>,
+    snapshot: StdArc<dyn Fn() -> Option<GlobalStateSnapshot> + Send + Sync>,
     token: crate::shared_analyzer::SharedAnalyzerSnapshotToken,
 }
 
@@ -59,7 +59,7 @@ impl SnapshotReplay {
         if !self.token.active() || !self.token.replayable() {
             return None;
         }
-        let snapshot = (self.snapshot)();
+        let snapshot = (self.snapshot)()?;
         let token = snapshot.shared.snapshot_token(&snapshot.analysis);
         self.token.can_replay(&token).then_some(snapshot)
     }
@@ -151,8 +151,8 @@ impl GlobalStateSnapshot {
         let shared = self.shared.clone();
         let snapshot = StdArc::new(move || {
             let shared = shared.clone();
-            let analysis = shared.analysis();
-            GlobalStateSnapshot {
+            let analysis = shared.try_analysis().ok()?;
+            Some(GlobalStateSnapshot {
                 config: config.clone(),
                 check_fixes: check_fixes.clone(),
                 analysis,
@@ -164,7 +164,7 @@ impl GlobalStateSnapshot {
                 flycheck: flycheck.clone(),
                 minicore: minicore.clone(),
                 shared,
-            }
+            })
         });
         SnapshotReplay { snapshot, token }
     }

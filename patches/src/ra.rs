@@ -554,6 +554,9 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
     source
         .select(callback)?
         .wrap("crate::main_loop::session::discover_tests(snapshot, subscriptions.clone(), _)")?;
+    source
+        .select(item("GlobalState::spawn_discover_tests").call("spawn"))?
+        .redirect("spawn_with_sender")?;
 
     let prime = item("GlobalState::prime_caches");
     source
@@ -826,6 +829,9 @@ fn patch_dispatch_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         .call("spawn")
         .child(root().closure());
     source.select(callback.clone())?.add_parameter("world: _")?;
+    source
+        .select(callback.clone().call("f"))?
+        .wrap("{ let world = world?; _ }")?;
     source.select(callback)?.wrap(
         "crate::handlers::dispatch::shared_dispatch::on_with_thread_intent(world, req.clone(), _)",
     )?;

@@ -1756,14 +1756,16 @@ pub(crate) struct SharedAnalyzerPendingAnalysis {
 }
 
 impl SharedAnalyzerPendingAnalysis {
-    pub(crate) fn activate(&self) -> Analysis {
-        self.runtime.analysis()
+    pub(crate) fn activate(&self) -> ide::Cancellable<Analysis> {
+        self.runtime.try_analysis()
     }
 
-    pub(crate) fn activate_snapshot(&self) -> (Analysis, SharedAnalyzerSnapshotToken) {
-        let analysis = self.runtime.analysis();
+    pub(crate) fn activate_snapshot(
+        &self,
+    ) -> ide::Cancellable<(Analysis, SharedAnalyzerSnapshotToken)> {
+        let analysis = self.activate()?;
         let snapshot = self.runtime.snapshot_token(&analysis);
-        (analysis, snapshot)
+        Ok((analysis, snapshot))
     }
 }
 
@@ -1808,6 +1810,17 @@ struct SharedAnalysisCache {
 }
 
 impl SharedAnalyzerRuntimeSession {
+    fn retire(&self) {
+        if self.active.swap(false, Ordering::SeqCst) {
+            self.activity.set_busy(true);
+            let mut world = self.world.lock().expect("shared world mutex poisoned");
+            world.active_sessions -= 1;
+            if world.active_sessions == 0 {
+                world.host.trigger_cancellation();
+            }
+        }
+    }
+
     fn cancel_operations(&self, registry: &SharedAnalyzerRegistry, error: &anyhow::Error) {
         for slot in [&self.reload, &self.next_reload, &self.rebuild] {
             if let Ok(mut slot) = slot.lock()
@@ -1832,7 +1845,7 @@ impl SharedAnalyzerRuntimeSession {
 
 impl Drop for SharedAnalyzerRuntimeSession {
     fn drop(&mut self) {
-        self.active.store(false, Ordering::SeqCst);
+        self.retire();
         let lease = &self.registry_lease;
         if let Some(registry) = lease.registry.upgrade() {
             self.cancel_operations(
@@ -1954,8 +1967,7 @@ impl SharedAnalyzerRuntime {
     }
 
     pub(crate) fn retire(&self) {
-        self.session.active.store(false, Ordering::SeqCst);
-        self.set_busy(false);
+        self.session.retire();
     }
 
     pub(crate) fn downgrade(&self) -> SharedAnalyzerRuntimeWeak {
@@ -2713,7 +2725,7 @@ impl SharedAnalyzerRuntime {
         &self,
         foreign_epoch: u64,
         activity: Arc<ide_db::gc::Activity>,
-    ) -> (Analysis, SharedAnalyzerSnapshotToken) {
+    ) -> ide::Cancellable<(Analysis, SharedAnalyzerSnapshotToken)> {
         let snapshot = SharedAnalyzerSnapshotToken {
             session: Arc::clone(&self.session),
             base_generation: self.session.input_generation.load(Ordering::SeqCst),
@@ -2725,13 +2737,16 @@ impl SharedAnalyzerRuntime {
             .world
             .lock()
             .expect("shared world mutex poisoned");
+        if !self.session.active.load(Ordering::SeqCst) {
+            return Err(ide_db::base_db::salsa::Cancelled::Local);
+        }
         let visible_files = self.visible_crate_roots(&world);
-        (
+        Ok((
             world
                 .host
                 .analysis_with_visible_files(visible_files, activity),
             snapshot,
-        )
+        ))
     }
 
     fn visible_crate_roots(&self, world: &SharedWorld) -> Arc<rustc_hash::FxHashSet<FileId>> {
@@ -2754,14 +2769,22 @@ impl SharedAnalyzerRuntime {
     }
 
     pub(crate) fn analysis(&self) -> Analysis {
+        self.try_analysis()
+            .expect("main loop must own an active session")
+    }
+
+    pub(crate) fn try_analysis(&self) -> ide::Cancellable<Analysis> {
+        if !self.session.active.load(Ordering::SeqCst) {
+            return Err(ide_db::base_db::salsa::Cancelled::Local);
+        }
         let gc = ide_db::gc::Activity::enter();
         let read = self.session.access.read(self.session_id());
-        let (analysis, snapshot) = self.analysis_snapshot(read.foreign_epoch(), gc.clone());
-        analysis.with_guard(SharedAnalyzerAnalysisGuard {
+        let (analysis, snapshot) = self.analysis_snapshot(read.foreign_epoch(), gc.clone())?;
+        Ok(analysis.with_guard(SharedAnalyzerAnalysisGuard {
             _world: read,
             _gc: gc,
             snapshot,
-        })
+        }))
     }
 
     pub(crate) fn pending_analysis(&self) -> SharedAnalyzerPendingAnalysis {
@@ -3732,6 +3755,7 @@ struct SharedWorld {
     applied_library_roots: rustc_hash::FxHashSet<SourceRootId>,
     applied_overlay_files: rustc_hash::FxHashSet<FileId>,
     next_session_id: u64,
+    active_sessions: usize,
     _lifetime: WorldLifetime,
 }
 
@@ -3762,6 +3786,7 @@ impl SharedWorld {
             applied_library_roots: rustc_hash::FxHashSet::default(),
             applied_overlay_files: rustc_hash::FxHashSet::default(),
             next_session_id: 1,
+            active_sessions: 0,
             _lifetime: WorldLifetime,
         }
     }
@@ -4690,6 +4715,7 @@ impl SharedWorld {
     ) {
         let id = self.next_session_id;
         self.next_session_id += 1;
+        self.active_sessions += 1;
         let (sender, receiver) = crossbeam_channel::bounded(1);
         let pending = Arc::new(AtomicBool::new(false));
         self.session_overlays

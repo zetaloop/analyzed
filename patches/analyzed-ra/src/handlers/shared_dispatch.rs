@@ -6,13 +6,16 @@ use crate::{
 pub(crate) fn on_with_thread_intent(
     world: PendingGlobalStateSnapshot,
     request: lsp_server::Request,
-    f: impl FnOnce(GlobalStateSnapshot) -> Task,
+    f: impl FnOnce(ide::Cancellable<GlobalStateSnapshot>) -> Task,
 ) -> impl FnOnce() -> Task {
     move || {
         let world = world.activate();
-        let snapshot = world.shared.snapshot_token(&world.analysis);
+        let snapshot = world
+            .as_ref()
+            .ok()
+            .map(|world| world.shared.snapshot_token(&world.analysis));
         let task = f(world);
-        if snapshot.replayable() {
+        if snapshot.is_some_and(|snapshot| snapshot.replayable()) {
             Task::Retry(request)
         } else {
             task
