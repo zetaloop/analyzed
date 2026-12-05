@@ -919,6 +919,14 @@ impl SharedAnalyzerRegistry {
         access: &Arc<SharedWorldAccess>,
         loaded: PreparedWorkspaceLoad,
     ) -> anyhow::Result<usize> {
+        if let Some(&index) = world
+            .lock()
+            .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?
+            .workspace_indexes
+            .get(&loaded.root_key)
+        {
+            return Ok(index);
+        }
         let _write = access.write(Some(0));
         let mut world = world
             .lock()
@@ -1946,7 +1954,18 @@ impl Drop for SharedAnalyzerRuntimeSession {
             );
             registry.unregister(&lease.key);
         }
-        {
+        let removed = self.world.lock().is_ok_and(|mut world| {
+            if world
+                .session_overlays
+                .get(&self.id)
+                .is_some_and(|o| !o.files_by_path.is_empty())
+            {
+                return false;
+            }
+            world.unregister_session(self.id);
+            true
+        });
+        if !removed {
             let _write = self.access.write(Some(self.id));
             if let Ok(mut world) = self.world.lock()
                 && world.unregister_session(self.id)
