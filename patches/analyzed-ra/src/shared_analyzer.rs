@@ -3097,58 +3097,27 @@ impl SharedAnalyzerRuntime {
     }
 }
 
+#[cfg(not(windows))]
 pub(crate) fn normalize_vfs_path(path: &VfsPath) -> VfsPath {
-    let Some(path) = path.as_path() else {
-        return path.clone();
-    };
-
-    VfsPath::from(AbsPathBuf::assert_utf8(normalize_fs_path(path.as_ref())))
-}
-
-// Paths reach the shared world in mixed forms: cargo metadata and clients
-// report real paths while overlay-only files never hit the disk. Comparisons
-// only work if every form normalizes to the same string, so the deepest
-// existing ancestor is canonicalized (resolving symlinks and drive letter
-// case) and the in-memory remainder is appended verbatim. canonicalize on
-// Windows returns \\?\ verbatim paths, which no client-supplied path ever
-// carries, so the prefix is stripped back off.
-fn normalize_fs_path(path: &std::path::Path) -> std::path::PathBuf {
-    let mut remainder = Vec::new();
-    let mut current = path;
-
-    loop {
-        if let Ok(canonical) = std::fs::canonicalize(current) {
-            let mut normalized = strip_verbatim_prefix(canonical);
-            normalized.extend(remainder.iter().rev());
-            return normalized;
-        }
-
-        let (Some(parent), Some(name)) = (current.parent(), current.file_name()) else {
-            return path.to_path_buf();
-        };
-        remainder.push(name.to_owned());
-        current = parent;
-    }
+    // VfsPath::from has already normalized the components of a real path.
+    path.clone()
 }
 
 #[cfg(windows)]
-fn strip_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
-    let Some(text) = path.to_str() else {
-        return path;
+pub(crate) fn normalize_vfs_path(path: &VfsPath) -> VfsPath {
+    let Some(real) = path.as_path() else {
+        return path.clone();
     };
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return std::path::PathBuf::from(format!(r"\\{rest}"));
+    let raw = real.as_str();
+    let mut text = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        raw.strip_prefix(r"\\?\").unwrap_or(raw).to_owned()
+    };
+    if text.as_bytes().get(1) == Some(&b':') {
+        text[..1].make_ascii_uppercase();
     }
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        return std::path::PathBuf::from(rest.to_owned());
-    }
-
-    path
-}
-
-#[cfg(not(windows))]
-fn strip_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
-    path
+    VfsPath::new_real_path(text)
 }
 
 fn write_overlay_text(db: &mut dyn SourceDatabase, file: FileId, root: SourceRootId, text: &str) {
