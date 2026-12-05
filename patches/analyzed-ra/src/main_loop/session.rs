@@ -497,7 +497,7 @@ pub(crate) fn prime_caches(
 ) -> ide::Cancellable<()> {
     let (analysis, snapshot) = pending.activate_snapshot()?;
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| f(analysis)));
-    if snapshot.replayable() {
+    if snapshot.replay_after_write() {
         return Err(ide_db::base_db::salsa::Cancelled::Local);
     }
     match result {
@@ -520,7 +520,7 @@ pub(crate) fn discover_tests(
         };
         let replay = snapshot.replay();
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| f(snapshot)));
-        if replay.replayable() {
+        if replay.after_write() {
             _ = sender.send(super::Task::RetryDiscoverTests(subscriptions));
             return;
         }
@@ -548,7 +548,7 @@ pub(crate) fn check_if_indexed(
         let replay = snapshot.replay();
         let (pending, tasks) = crossbeam_channel::unbounded();
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| f(snapshot, pending)));
-        if replay.replayable() {
+        if replay.after_write() {
             sender
                 .send(super::Task::RetryDeferred(
                     super::DeferredTask::CheckIfIndexed(uri),
@@ -579,7 +579,7 @@ pub(crate) fn check_proc_macro_sources(
         let (pending, tasks) = crossbeam_channel::unbounded();
         let result =
             std::panic::catch_unwind(AssertUnwindSafe(|| f(AssertUnwindSafe(analysis), pending)));
-        if snapshot.replayable() {
+        if snapshot.replay_after_write() {
             sender
                 .send(super::Task::RetryDeferred(
                     super::DeferredTask::CheckProcMacroSources(modified_rust_files),

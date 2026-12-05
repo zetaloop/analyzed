@@ -51,6 +51,10 @@ impl Drop for GlobalState {
 }
 
 impl SnapshotReplay {
+    pub(crate) fn after_write(&self) -> bool {
+        self.token.replay_after_write()
+    }
+
     pub(crate) fn replayable(&self) -> bool {
         self.token.replayable()
     }

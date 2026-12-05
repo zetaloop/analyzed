@@ -261,7 +261,7 @@ impl SharedWorldAccess {
         }
     }
 
-    fn write_overlay(
+    fn write_files(
         self: &Arc<Self>,
         session_id: u64,
         cancel: impl FnOnce(),
@@ -1733,6 +1733,7 @@ struct SharedAnalyzerRuntimeSession {
     active: AtomicBool,
 
     input_generation: Arc<AtomicU64>,
+    view_generation: Arc<AtomicU64>,
     overlay_generation: AtomicU64,
     config_generation_seen: AtomicU64,
     workspace_updates: crossbeam_channel::Receiver<()>,
@@ -1793,7 +1794,7 @@ impl SharedAnalyzerSnapshotToken {
 
     pub(crate) fn replayable(&self) -> bool {
         self.session.active.load(Ordering::SeqCst)
-            && self.base_generation == self.session.input_generation.load(Ordering::SeqCst)
+            && self.base_generation == self.session.view_generation.load(Ordering::SeqCst)
             && self.overlay_generation == self.session.overlay_generation.load(Ordering::SeqCst)
             && self
                 .session
@@ -1808,6 +1809,14 @@ impl SharedAnalyzerSnapshotToken {
 
     pub(crate) fn active(&self) -> bool {
         self.session.active.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn replay_after_write(&self) -> bool {
+        if !self.replayable() {
+            return false;
+        }
+        let _read = self.session.access.read(self.session.id, false);
+        self.replayable()
     }
 }
 
@@ -1878,7 +1887,7 @@ impl Drop for SharedAnalyzerRuntimeSession {
             true
         });
         if !removed {
-            let _write = self.access.write_overlay(self.id, || {
+            let _write = self.access.write_files(self.id, || {
                 self.world
                     .lock()
                     .expect("shared world mutex poisoned")
@@ -1936,12 +1945,13 @@ impl SharedAnalyzerRuntime {
         reload: Option<Arc<SharedAnalyzerReload>>,
     ) -> Self {
         let activity = ide_db::gc::Session::enter();
+        let view_generation = Arc::new(AtomicU64::default());
         let workspace_indexes = view.workspace_indexes().collect::<Vec<_>>();
         let excluded_paths = view.excluded_paths().to_vec();
         let (id, input_generation, access, workspace_updates, workspace_update_pending) = world
             .lock()
             .expect("shared world mutex poisoned")
-            .register_session(&workspace_indexes);
+            .register_session(&workspace_indexes, Arc::clone(&view_generation));
         let session = Arc::new(SharedAnalyzerRuntimeSession {
             world: Arc::clone(&world),
             config,
@@ -1951,6 +1961,7 @@ impl SharedAnalyzerRuntime {
             active: AtomicBool::new(true),
 
             input_generation,
+            view_generation,
             overlay_generation: AtomicU64::new(0),
             config_generation_seen: AtomicU64::new(u64::MAX),
             workspace_updates,
@@ -2741,7 +2752,7 @@ impl SharedAnalyzerRuntime {
     ) -> ide::Cancellable<(Analysis, SharedAnalyzerSnapshotToken)> {
         let snapshot = SharedAnalyzerSnapshotToken {
             session: Arc::clone(&self.session),
-            base_generation: self.session.input_generation.load(Ordering::SeqCst),
+            base_generation: self.session.view_generation.load(Ordering::SeqCst),
             overlay_generation: self.session.overlay_generation.load(Ordering::SeqCst),
             foreign_epoch,
         };
@@ -2991,7 +3002,7 @@ impl SharedAnalyzerRuntime {
                 return Ok(());
             }
         }
-        let _write = self.session.access.write(Some(self.session_id()));
+        let _write = self.file_writer();
         let mut world = self
             .session
             .world
@@ -3070,14 +3081,7 @@ impl SharedAnalyzerRuntime {
                 PreparedSessionOverlay::Rebuild(files)
             }
         };
-        let _write = self.session.access.write_overlay(self.session_id(), || {
-            self.session
-                .world
-                .lock()
-                .expect("shared world mutex poisoned")
-                .host
-                .trigger_cancellation();
-        });
+        let _write = self.file_writer();
         let mut world = self
             .session
             .world
@@ -3107,6 +3111,17 @@ impl SharedAnalyzerRuntime {
         }
         self.refresh_session_cache(&world);
         Ok(sync)
+    }
+
+    fn file_writer(&self) -> SharedAnalyzerWritePermit {
+        self.session.access.write_files(self.session_id(), || {
+            self.session
+                .world
+                .lock()
+                .expect("shared world mutex poisoned")
+                .host
+                .trigger_cancellation();
+        })
     }
 }
 
@@ -3319,6 +3334,7 @@ struct ActiveOverlayFile {
 
 struct WorkspaceUpdate {
     workspace_indexes: Vec<usize>,
+    generation: Arc<AtomicU64>,
     pending: Arc<AtomicBool>,
     sender: crossbeam_channel::Sender<()>,
 }
@@ -4118,9 +4134,20 @@ impl SharedWorld {
         self.apply_base_inputs(Vec::new());
         self.recone_session_overlays()?;
         if self.host.raw_database().nonce_and_revision().1 != revision {
-            self.input_generation.fetch_add(1, Ordering::SeqCst);
+            self.inputs_changed(|_| true);
         }
         Ok(())
+    }
+
+    fn inputs_changed(&self, affected: impl Fn(&WorkspaceUpdate) -> bool) {
+        self.input_generation.fetch_add(1, Ordering::SeqCst);
+        for view in self
+            .workspace_updates
+            .values()
+            .filter(|view| affected(view))
+        {
+            view.generation.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     fn access(&self) -> Arc<SharedWorldAccess> {
@@ -4336,7 +4363,7 @@ impl SharedWorld {
         self.apply_base_inputs(file_texts);
         self.recone_session_overlays()?;
         if self.host.raw_database().nonce_and_revision().1 != revision {
-            self.input_generation.fetch_add(1, Ordering::SeqCst);
+            self.inputs_changed(|_| true);
             self.workspace_generation = self.workspace_generation.wrapping_add(1);
         }
         Ok(indexes)
@@ -4346,7 +4373,7 @@ impl SharedWorld {
         let revision = self.host.raw_database().nonce_and_revision().1;
         let result = self.commit_workspace_inner(loaded);
         if self.host.raw_database().nonce_and_revision().1 != revision {
-            self.input_generation.fetch_add(1, Ordering::SeqCst);
+            self.inputs_changed(|_| true);
             self.workspace_generation = self.workspace_generation.wrapping_add(1);
         }
         result
@@ -4528,6 +4555,7 @@ impl SharedWorld {
         let mut line_endings_changed = false;
         let mut source_roots_changed = false;
         let mut affected_workspaces = BTreeSet::new();
+        let mut changed_workspaces = BTreeSet::new();
 
         for (normalized_path, file) in files {
             let path = &file.path;
@@ -4540,10 +4568,20 @@ impl SharedWorld {
             if workspace_indexes.is_empty() || (file_id.is_none() && !file.exists) {
                 continue;
             }
+            let db = self.host.raw_database();
+            let text_changed = file_id.is_none_or(|id| {
+                db.file_text(id).text(db).as_ref() != file.text.as_deref().unwrap_or_default()
+            });
             let file_id = file_id.unwrap_or_else(|| self.base_file_ids.resolve(file_key.clone()));
 
             for index in workspace_indexes {
                 let workspace = &mut self.loaded_workspaces[index];
+                if text_changed
+                    || workspace._vfs.exists(file_id) != file.exists
+                    || workspace.line_endings.get(&file_id).copied() != file.line_endings
+                {
+                    changed_workspaces.insert(index);
+                }
                 if workspace._vfs.exists(file_id) != file.exists {
                     let files = Arc::make_mut(&mut workspace._vfs);
                     if files.contains_file(file_id) {
@@ -4613,7 +4651,13 @@ impl SharedWorld {
             {
                 self.recone_session_overlays()?;
             }
-            self.input_generation.fetch_add(1, Ordering::SeqCst);
+            self.inputs_changed(|view| {
+                source_roots_changed
+                    || view
+                        .workspace_indexes
+                        .iter()
+                        .any(|index| changed_workspaces.contains(index))
+            });
         }
         Ok(changed)
     }
@@ -4688,6 +4732,7 @@ impl SharedWorld {
     fn register_session(
         &mut self,
         workspace_indexes: &[usize],
+        generation: Arc<AtomicU64>,
     ) -> (
         u64,
         Arc<AtomicU64>,
@@ -4706,6 +4751,7 @@ impl SharedWorld {
             id,
             WorkspaceUpdate {
                 workspace_indexes: workspace_indexes.to_vec(),
+                generation,
                 pending: Arc::clone(&pending),
                 sender,
             },

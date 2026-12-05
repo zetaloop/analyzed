@@ -15,7 +15,7 @@ pub(crate) fn on_with_thread_intent(
             .ok()
             .map(|world| world.shared.snapshot_token(&world.analysis));
         let task = f(world);
-        if snapshot.is_some_and(|snapshot| snapshot.replayable()) {
+        if snapshot.is_some_and(|snapshot| snapshot.replay_after_write()) {
             Task::Retry(request)
         } else {
             task
