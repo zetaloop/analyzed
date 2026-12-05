@@ -2968,6 +2968,30 @@ impl SharedAnalyzerRuntime {
         files
     }
 
+    pub(crate) fn minicore(&self) -> Option<triomphe::Arc<str>> {
+        let world = self
+            .session
+            .world
+            .lock()
+            .expect("shared world mutex poisoned");
+        let db = world.host.raw_database();
+        world
+            .loaded_workspaces_in(self.workspace_indexes())
+            .find_map(|workspace| {
+                workspace._vfs.minicore_files.iter().rev().find_map(|&id| {
+                    let file = &workspace._vfs.files_by_id[&id];
+                    (file.exists
+                        && workspace.line_endings.contains_key(&id)
+                        && !self
+                            .session
+                            .excluded_paths
+                            .iter()
+                            .any(|p| common_path_prefix_len(p, &file.key) == p.len()))
+                    .then(|| db.file_text(id).text(db).clone())
+                })
+            })
+    }
+
     pub(crate) fn source_root_parent_map(&self) -> FxHashMap<SourceRootId, SourceRootId> {
         self.session
             .world
@@ -3399,6 +3423,7 @@ struct LoadedWorkspaceFile {
 struct LoadedWorkspaceFiles {
     files_by_id: BTreeMap<FileId, LoadedWorkspaceFile>,
     file_ids_by_path: BTreeMap<Arc<str>, FileId>,
+    minicore_files: Vec<FileId>,
 }
 
 impl LoadedWorkspaceFiles {
@@ -3422,6 +3447,9 @@ impl LoadedWorkspaceFiles {
     }
 
     fn insert(&mut self, file_id: FileId, key: Arc<str>, path: VfsPath, exists: bool) {
+        if path.name_and_extension() == Some(("minicore", Some("rs"))) {
+            self.minicore_files.push(file_id);
+        }
         self.file_ids_by_path.insert(key.clone(), file_id);
         self.files_by_id
             .insert(file_id, LoadedWorkspaceFile { path, key, exists });

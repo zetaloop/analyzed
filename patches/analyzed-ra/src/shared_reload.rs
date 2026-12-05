@@ -617,6 +617,7 @@ impl GlobalState {
             }
             self.shared = shared.clone();
         }
+        self.minicore.minicore_text = self.shared.minicore();
         self.reload_config_from_shared();
         self.recreate_crate_graph(cause, switching_from_empty_workspace)
     }
