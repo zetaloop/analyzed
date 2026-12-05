@@ -32,9 +32,17 @@ impl Analysis {
 }
 
 impl AnalysisHost {
-    pub fn analysis_with_visible_files(&self, visible_files: Arc<FxHashSet<FileId>>) -> Analysis {
+    pub fn analysis_with_visible_files(
+        &self,
+        visible_files: Arc<FxHashSet<FileId>>,
+        activity: Arc<ide_db::gc::Activity>,
+    ) -> Analysis {
         Analysis {
-            db: self.db.clone().with_visible_files(visible_files),
+            db: self
+                .db
+                .clone()
+                .with_snapshot_activity(activity)
+                .with_visible_files(visible_files),
             guard: None,
         }
     }

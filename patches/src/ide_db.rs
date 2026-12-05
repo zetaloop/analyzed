@@ -22,6 +22,25 @@ fn patch_ide_db_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     source
         .select(item("RootDatabase::new").record("RootDatabase"))?
         .add_field("visible_files: None")?;
+    source.select(root())?.mount_module("pub mod gc", "gc.rs")?;
+    source
+        .select(item("RootDatabase"))?
+        .add_field("activity: Option<std::sync::Arc<gc::Activity>>")?;
+    source
+        .select(item("RootDatabase::clone").record("Self"))?
+        .add_field("activity: self.activity.clone()")?;
+    source
+        .select(item("RootDatabase::new").record("RootDatabase"))?
+        .add_field("activity")?;
+    source
+        .select(item("RootDatabase::new"))?
+        .add_parameter("activity: Option<std::sync::Arc<gc::Activity>>")?;
+    source
+        .select(item("RootDatabase::new"))?
+        .rename("with_activity")?;
+    source
+        .select(item("RootDatabase::with_activity"))?
+        .set_visibility("pub(crate)")?;
     Ok(())
 }
 

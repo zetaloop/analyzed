@@ -25,6 +25,9 @@ fn patch_ide_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     source
         .select(item("Analysis::from_ra_fixture_with_on_cursor").record("Analysis"))?
         .add_field("guard: None")?;
+    source
+        .select(item("AnalysisHost::trigger_garbage_collection").call("hir::collect_ty_garbage"))?
+        .set_value("self.db.request_garbage_collection()")?;
 
     Ok(())
 }

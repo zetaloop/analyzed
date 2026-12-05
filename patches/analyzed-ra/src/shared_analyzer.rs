@@ -75,7 +75,6 @@ pub struct SharedAnalyzerBackendSnapshot {
 
 pub struct SharedAnalyzerRegistry {
     state: Mutex<SharedAnalyzerRegistryState>,
-    gc: Arc<SharedAnalyzerGcCoordinator>,
 }
 
 #[derive(Default)]
@@ -185,16 +184,12 @@ struct SharedAnalyzerRegistryLease {
     key: SharedAnalyzerBackendKey,
 }
 
-struct SharedAnalyzerGcCoordinator {
-    state: Mutex<SharedAnalyzerGcState>,
-    access: Arc<SharedWorldAccess>,
-}
+struct WorldLifetime;
 
-#[derive(Default)]
-struct SharedAnalyzerGcState {
-    busy_sessions: usize,
-    dirty: bool,
-    collecting: bool,
+impl Drop for WorldLifetime {
+    fn drop(&mut self) {
+        ide_db::gc::request();
+    }
 }
 
 #[derive(Default)]
@@ -379,9 +374,9 @@ impl SharedAnalyzerWritePermit {
 
 impl SharedAnalyzerRegistry {
     fn new() -> Self {
+        ide_db::gc::install(|| shared_analyzer_registry().collect_garbage());
         Self {
             state: Mutex::new(SharedAnalyzerRegistryState::default()),
-            gc: SharedAnalyzerGcCoordinator::new(),
         }
     }
 
@@ -454,7 +449,6 @@ impl SharedAnalyzerRegistry {
                 world,
                 view,
                 Arc::downgrade(self),
-                Arc::clone(&self.gc),
                 key.clone(),
                 Arc::clone(&config),
                 reload_operation,
@@ -890,7 +884,9 @@ impl SharedAnalyzerRegistry {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        release_world_state(&mut state, key);
+        let removed = release_world_state(&mut state, key);
+        drop(state);
+        drop(removed);
     }
 
     fn retain_world(
@@ -934,7 +930,7 @@ impl SharedAnalyzerRegistry {
         let generation = world.input_generation.load(Ordering::SeqCst);
         let result = world.commit_workspace(loaded);
         if world.input_generation.load(Ordering::SeqCst) != generation {
-            self.gc.changed();
+            ide_db::gc::changed();
         }
         Ok(result)
     }
@@ -954,7 +950,7 @@ impl SharedAnalyzerRegistry {
         let generation = world.input_generation.load(Ordering::SeqCst);
         let result = world.commit_workspace_batch(loaded, reload_keys, config);
         if world.input_generation.load(Ordering::SeqCst) != generation {
-            self.gc.changed();
+            ide_db::gc::changed();
         }
         result
     }
@@ -1067,7 +1063,9 @@ impl SharedAnalyzerRegistry {
             }
         }
 
-        release_world_state(&mut state, &key.shared_world);
+        let removed = release_world_state(&mut state, &key.shared_world);
+        drop(state);
+        drop(removed);
     }
 
     pub fn backend_snapshots(&self) -> Vec<SharedAnalyzerBackendSnapshot> {
@@ -1122,7 +1120,7 @@ impl SharedAnalyzerRegistry {
     }
 
     pub(crate) fn request_gc(&self) {
-        self.gc.request();
+        ide_db::gc::request();
     }
 
     fn collect_garbage(&self) {
@@ -1140,23 +1138,23 @@ impl SharedAnalyzerRegistry {
             .map(|world| world.lock().expect("shared world mutex poisoned"))
             .collect::<Vec<_>>();
 
-        let Some((last, worlds)) = worlds.split_last_mut() else {
-            return;
-        };
-        for world in worlds {
+        for world in &mut worlds {
             world.host.trigger_cancellation();
         }
-        last.host.trigger_garbage_collection();
+        // Every managed host is locked and advanced; no other database is analyzing.
+        unsafe { hir::collect_ty_garbage() };
     }
 }
 
-fn release_world_state(state: &mut SharedAnalyzerRegistryState, key: &SharedAnalyzerWorldKey) {
-    if let Some(entry) = state.worlds.get_mut(key) {
-        entry.client_sessions = entry.client_sessions.saturating_sub(1);
-        if entry.client_sessions == 0 {
-            state.worlds.remove(key);
-        }
-    }
+fn release_world_state(
+    state: &mut SharedAnalyzerRegistryState,
+    key: &SharedAnalyzerWorldKey,
+) -> Option<SharedAnalyzerWorldEntry> {
+    let entry = state.worlds.get_mut(key)?;
+    entry.client_sessions = entry.client_sessions.saturating_sub(1);
+    (entry.client_sessions == 0)
+        .then(|| state.worlds.remove(key))
+        .flatten()
 }
 
 impl SharedAnalyzerWorkspaceLoad {
@@ -1384,109 +1382,6 @@ impl Drop for SharedAnalyzerWorkspaceLoadGuard<'_> {
         self.remove();
         self.load
             .finish(Err(anyhow::format_err!("workspace load was abandoned")));
-    }
-}
-
-impl SharedAnalyzerGcCoordinator {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(SharedAnalyzerGcState::default()),
-            access: Arc::new(SharedWorldAccess::default()),
-        })
-    }
-
-    fn read(self: &Arc<Self>) -> SharedAnalyzerReadPermit {
-        self.access.read(0)
-    }
-
-    fn register_session(&self) {
-        self.state
-            .lock()
-            .expect("shared analyzer gc mutex poisoned")
-            .busy_sessions += 1;
-    }
-
-    fn set_session_busy(&self, busy: bool) {
-        let collect = {
-            let mut state = self
-                .state
-                .lock()
-                .expect("shared analyzer gc mutex poisoned");
-            if busy {
-                state.busy_sessions += 1;
-            } else {
-                state.busy_sessions -= 1;
-            }
-            self.start_if_ready(&mut state)
-        };
-        if collect {
-            self.collect();
-        }
-    }
-
-    fn unregister_session(&self, busy: bool) {
-        let collect = {
-            let mut state = self
-                .state
-                .lock()
-                .expect("shared analyzer gc mutex poisoned");
-            if busy {
-                state.busy_sessions -= 1;
-            }
-            self.start_if_ready(&mut state)
-        };
-        if collect {
-            self.collect();
-        }
-    }
-
-    fn changed(&self) {
-        self.state
-            .lock()
-            .expect("shared analyzer gc mutex poisoned")
-            .dirty = true;
-    }
-
-    fn request(&self) {
-        let collect = {
-            let mut state = self
-                .state
-                .lock()
-                .expect("shared analyzer gc mutex poisoned");
-            state.dirty = true;
-            self.start_if_ready(&mut state)
-        };
-        if collect {
-            self.collect();
-        }
-    }
-
-    fn start_if_ready(&self, state: &mut SharedAnalyzerGcState) -> bool {
-        if state.dirty && !state.collecting && state.busy_sessions == 0 {
-            state.dirty = false;
-            state.collecting = true;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn collect(&self) {
-        loop {
-            {
-                let _write = self.access.write(None);
-                shared_analyzer_registry().collect_garbage();
-            }
-
-            let mut state = self
-                .state
-                .lock()
-                .expect("shared analyzer gc mutex poisoned");
-            state.collecting = false;
-            if !self.start_if_ready(&mut state) {
-                return;
-            }
-        }
     }
 }
 
@@ -1763,21 +1658,13 @@ impl SharedAnalyzerSession {
         world: Arc<Mutex<SharedWorld>>,
         view: WorkspaceView,
         registry: Weak<SharedAnalyzerRegistry>,
-        gc: Arc<SharedAnalyzerGcCoordinator>,
         key: SharedAnalyzerBackendKey,
         config: Arc<SharedAnalyzerConfig>,
         reload: Option<Arc<SharedAnalyzerReload>>,
         workspaces: Vec<SharedWorkspaceResult>,
     ) -> Self {
-        let runtime = SharedAnalyzerRuntime::new(
-            Arc::clone(&world),
-            &view,
-            registry,
-            gc,
-            key,
-            config,
-            reload,
-        );
+        let runtime =
+            SharedAnalyzerRuntime::new(Arc::clone(&world), &view, registry, key, config, reload);
 
         Self {
             runtime,
@@ -1829,10 +1716,9 @@ struct SharedAnalyzerRuntimeSession {
     world: Arc<Mutex<SharedWorld>>,
     config: Arc<SharedAnalyzerConfig>,
     access: Arc<SharedWorldAccess>,
-    gc: Arc<SharedAnalyzerGcCoordinator>,
     id: u64,
     active: AtomicBool,
-    busy: AtomicBool,
+
     input_generation: Arc<AtomicU64>,
     overlay_generation: AtomicU64,
     config_generation_seen: AtomicU64,
@@ -1847,6 +1733,7 @@ struct SharedAnalyzerRuntimeSession {
     next_reload: Mutex<Option<Arc<SharedAnalyzerReload>>>,
     rebuild: Mutex<Option<Arc<SharedAnalyzerReload>>>,
     normal: Mutex<Option<Arc<SharedAnalyzerReload>>>,
+    activity: ide_db::gc::Session,
 }
 
 #[derive(Clone)]
@@ -1859,7 +1746,7 @@ pub(crate) struct SharedAnalyzerSnapshotToken {
 
 struct SharedAnalyzerAnalysisGuard {
     _world: SharedAnalyzerReadPermit,
-    _gc: SharedAnalyzerReadPermit,
+    _gc: Arc<ide_db::gc::Activity>,
     snapshot: SharedAnalyzerSnapshotToken,
 }
 
@@ -1952,7 +1839,6 @@ impl Drop for SharedAnalyzerRuntimeSession {
                 &registry,
                 &anyhow::format_err!("shared analyzer session dropped"),
             );
-            registry.unregister(&lease.key);
         }
         let removed = self.world.lock().is_ok_and(|mut world| {
             if world
@@ -1976,11 +1862,13 @@ impl Drop for SharedAnalyzerRuntimeSession {
             if let Ok(mut world) = self.world.lock()
                 && world.unregister_session(self.id)
             {
-                self.gc.changed();
+                ide_db::gc::changed();
             }
         }
         self.access.unregister_session(self.id);
-        self.gc.unregister_session(self.busy.load(Ordering::SeqCst));
+        if let Some(registry) = lease.registry.upgrade() {
+            registry.unregister(&lease.key);
+        }
     }
 }
 
@@ -2017,12 +1905,11 @@ impl SharedAnalyzerRuntime {
         world: Arc<Mutex<SharedWorld>>,
         view: &WorkspaceView,
         registry: Weak<SharedAnalyzerRegistry>,
-        gc: Arc<SharedAnalyzerGcCoordinator>,
         key: SharedAnalyzerBackendKey,
         config: Arc<SharedAnalyzerConfig>,
         reload: Option<Arc<SharedAnalyzerReload>>,
     ) -> Self {
-        gc.register_session();
+        let activity = ide_db::gc::Session::enter();
         let workspace_indexes = view.workspace_indexes().collect::<Vec<_>>();
         let excluded_paths = view.excluded_paths().to_vec();
         let (id, input_generation, access, workspace_updates, workspace_update_pending) = world
@@ -2033,10 +1920,10 @@ impl SharedAnalyzerRuntime {
             world: Arc::clone(&world),
             config,
             access,
-            gc,
+            activity,
             id,
             active: AtomicBool::new(true),
-            busy: AtomicBool::new(true),
+
             input_generation,
             overlay_generation: AtomicU64::new(0),
             config_generation_seen: AtomicU64::new(u64::MAX),
@@ -2580,9 +2467,7 @@ impl SharedAnalyzerRuntime {
     }
 
     pub(crate) fn set_busy(&self, busy: bool) {
-        if self.session.busy.swap(busy, Ordering::SeqCst) != busy {
-            self.session.gc.set_session_busy(busy);
-        }
+        self.session.activity.set_busy(busy);
     }
 
     pub(crate) fn config_generation_changed(&self) -> bool {
@@ -2728,7 +2613,7 @@ impl SharedAnalyzerRuntime {
             let generation = world.input_generation.load(Ordering::SeqCst);
             let result = world.commit_proc_macro_load(response);
             if world.input_generation.load(Ordering::SeqCst) != generation {
-                self.session.gc.changed();
+                ide_db::gc::changed();
             }
             result
         })
@@ -2789,7 +2674,7 @@ impl SharedAnalyzerRuntime {
             let generation = world.input_generation.load(Ordering::SeqCst);
             let result = world.commit_build_data(&mut prepared);
             if world.input_generation.load(Ordering::SeqCst) != generation {
-                self.session.gc.changed();
+                ide_db::gc::changed();
             }
             result
         })?
@@ -2824,7 +2709,11 @@ impl SharedAnalyzerRuntime {
         mappings.refresh(world, self.session_id(), self.workspace_indexes());
     }
 
-    fn analysis_snapshot(&self, foreign_epoch: u64) -> (Analysis, SharedAnalyzerSnapshotToken) {
+    fn analysis_snapshot(
+        &self,
+        foreign_epoch: u64,
+        activity: Arc<ide_db::gc::Activity>,
+    ) -> (Analysis, SharedAnalyzerSnapshotToken) {
         let snapshot = SharedAnalyzerSnapshotToken {
             session: Arc::clone(&self.session),
             base_generation: self.session.input_generation.load(Ordering::SeqCst),
@@ -2838,7 +2727,9 @@ impl SharedAnalyzerRuntime {
             .expect("shared world mutex poisoned");
         let visible_files = self.visible_crate_roots(&world);
         (
-            world.host.analysis_with_visible_files(visible_files),
+            world
+                .host
+                .analysis_with_visible_files(visible_files, activity),
             snapshot,
         )
     }
@@ -2863,9 +2754,9 @@ impl SharedAnalyzerRuntime {
     }
 
     pub(crate) fn analysis(&self) -> Analysis {
-        let gc = self.session.gc.read();
+        let gc = ide_db::gc::Activity::enter();
         let read = self.session.access.read(self.session_id());
-        let (analysis, snapshot) = self.analysis_snapshot(read.foreign_epoch());
+        let (analysis, snapshot) = self.analysis_snapshot(read.foreign_epoch(), gc.clone());
         analysis.with_guard(SharedAnalyzerAnalysisGuard {
             _world: read,
             _gc: gc,
@@ -3072,7 +2963,7 @@ impl SharedAnalyzerRuntime {
             .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?;
         let changed = world.apply_base_file_changes(self.workspace_indexes(), files)?;
         if changed {
-            self.session.gc.changed();
+            ide_db::gc::changed();
         }
         self.refresh_session_cache(&world);
         Ok(())
@@ -3171,7 +3062,7 @@ impl SharedAnalyzerRuntime {
             self.session
                 .overlay_generation
                 .fetch_add(1, Ordering::SeqCst);
-            self.session.gc.changed();
+            ide_db::gc::changed();
             self.session
                 .analysis_cache
                 .lock()
@@ -3841,11 +3732,12 @@ struct SharedWorld {
     applied_library_roots: rustc_hash::FxHashSet<SourceRootId>,
     applied_overlay_files: rustc_hash::FxHashSet<FileId>,
     next_session_id: u64,
+    _lifetime: WorldLifetime,
 }
 
 impl SharedWorld {
     fn new(config: &SharedAnalyzerDatabaseConfigKey) -> Self {
-        let mut host = AnalysisHost::new(None);
+        let mut host = AnalysisHost::with_database(unsafe { ide_db::RootDatabase::shared_host() });
         hir::db::set_expand_proc_attr_macros(
             host.raw_database_mut(),
             config.expand_proc_attr_macros,
@@ -3870,6 +3762,7 @@ impl SharedWorld {
             applied_library_roots: rustc_hash::FxHashSet::default(),
             applied_overlay_files: rustc_hash::FxHashSet::default(),
             next_session_id: 1,
+            _lifetime: WorldLifetime,
         }
     }
 
