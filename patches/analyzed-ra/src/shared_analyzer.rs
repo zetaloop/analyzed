@@ -4985,12 +4985,21 @@ impl SharedWorld {
         let Some(overlay) = self.session_overlays.get(&session_id) else {
             return false;
         };
-        overlay.workspaces == workspaces
-            && overlay.open_files.len() == files.len()
-            && !overlay.open_files.is_empty()
-            && files
-                .iter()
-                .all(|(path, _, _)| overlay.open_files.contains(&path_key(path)))
+        if overlay.workspaces != workspaces || overlay.open_files.is_empty() {
+            return false;
+        }
+        let keys: BTreeSet<_> = files.iter().map(|(path, _, _)| path_key(path)).collect();
+        if keys == overlay.open_files {
+            return true;
+        }
+        overlay.open_files.is_subset(&keys)
+            && keys.difference(&overlay.open_files).all(|key| {
+                overlay.files_by_path.get(key).is_some_and(|file| {
+                    overlay.open_files.iter().any(|old| {
+                        overlay.files_by_path[old].base_source_root == file.base_source_root
+                    })
+                })
+            })
     }
 
     fn update_session_overlay(
@@ -5010,6 +5019,16 @@ impl SharedWorld {
                 .files_by_path
                 .get_mut(&key)
                 .expect("shared analyzer overlay file must exist");
+            changed |= overlay.open_files.insert(key);
+            if path != file.display_path {
+                let mapped = Arc::make_mut(&mut overlay.layer.0)
+                    .files_by_id
+                    .get_mut(&file.overlay_file)
+                    .expect("overlay file must be mapped");
+                mapped.path = path.clone();
+                file.display_path = path;
+                changed = true;
+            }
             if file.text.as_ref() != text {
                 file.text = triomphe::Arc::from(text.as_str());
                 change.change_file(file.overlay_file, Some(text));
