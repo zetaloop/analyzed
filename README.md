@@ -2,7 +2,7 @@
 
 `analyzed` is a drop-in replacement for [rust-analyzer](https://github.com/rust-lang/rust-analyzer) that runs analysis through a shared daemon.
 
-A normal rust-analyzer process loads the standard library, dependency crates, and inferred types for each editor session. Much of that work is identical across projects on the same toolchain. `analyzed` keeps the shared state in one daemon, so compatible sessions can reuse the same loaded crates and analysis data.
+Standalone rust-analyzer loads the standard library, dependency crates, and inferred types separately for every editor window. `analyzed` keeps that state in one background daemon so compatible sessions reuse the same loaded crates and analysis database.
 
 ## Installation
 
@@ -12,30 +12,39 @@ cargo binstall analyzed
 
 > We plan to add official packages for [scoop](https://github.com/ScoopInstaller/Scoop/wiki/Criteria-for-including-apps-in-the-main-bucket), [homebrew](https://docs.brew.sh/Acceptable-Formulae), and [nixpkgs](https://github.com/NixOS/nixpkgs/blob/master/pkgs/README.md).
 
-Or install the checkout with its local rust-analyzer patches:
+To build from a local checkout:
 
 ```sh
 cargo patches
 cargo install --path crates/analyzed --config patches/local.toml --locked
 ```
 
+Each release pins a single rust-analyzer release; `cargo patches` generates the patched backend crates used by a local build.
+
 ## Usage
 
-Point your editor's rust-analyzer path at `analyzed`. It uses LSP over stdio. The first connection starts the daemon in the background.
+Point your editor's rust-analyzer binary setting at `analyzed`. The first session starts the daemon in the background automatically.
+
+The daemon stays running after editors close, and new sessions attach to an existing daemon if one is already listening. After upgrading `analyzed`, run `analyzed stop` so the next session launches the new binary.
 
 ```sh
-analyzed status              # daemon state, as JSON
-analyzed stop
-analyzed daemon --foreground # run in the current terminal
+analyzed status              # print daemon and session state as JSON
+analyzed stop                # stop the background daemon
+analyzed daemon --foreground # run the daemon in the current terminal
 ```
+
+Upstream rust-analyzer subcommands (such as `diagnostics`, `analysis-stats`, `scip`, `lsif`, `ssr`, and `prime-caches`) are forwarded to the bundled CLI.
+
+The daemon listens on `$XDG_RUNTIME_DIR/analyzed/daemon.sock` on Linux, `$TMPDIR/analyzed/daemon.sock` on macOS, and `\\.\pipe\analyzed.<USERNAME>` on Windows. It writes no files to your home directory or project directories.
 
 ## Sharing
 
-Sessions share a backend when their toolchain and Cargo configuration match. Each session keeps its own workspace view, so different roots and nested projects can use the same shared world. Unsaved edits stay private to the session that made them. Each session runs the upstream rust-analyzer main loop. Compatible proc-macro server pools are shared across analysis worlds as well.
+Sessions share an analysis database when their toolchain, Cargo configuration, build-script mode, and proc-macro settings match:
 
-## How it works
+- **Shared within one database**: different workspace roots, nested crates, `linkedProjects`, `detachedFiles`, `files.exclude`, `procMacro.processes`, thread counts, and editor display or diagnostic settings.
+- **Isolated into separate databases**: a different toolchain or sysroot, `--target`, Cargo feature set, `.cargo/config.toml` (`cargo.configPath`), `cargo.extraEnv` or `cargo.extraArgs`, build-script configuration, `procMacro.server`, `procMacro.ignored`, or `procMacro.attributes.enable`.
 
-Each release uses patched `ra_ap_*` crates built from one rust-analyzer release. The `patches/` workspace prepares these crates for publication and runs the upstream test suites, including the LSP end-to-end tests.
+Run `analyzed status` to inspect active databases, loaded workspaces, and attached client counts.
 
 ## License
 
