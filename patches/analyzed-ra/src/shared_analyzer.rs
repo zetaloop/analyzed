@@ -1427,7 +1427,6 @@ pub struct SharedAnalyzerLoadKey {
     pub load_out_dirs_from_check: bool,
     pub proc_macro_server: SharedAnalyzerProcMacroServerKey,
     pub ignored_proc_macros: Vec<(Box<str>, Vec<Box<str>>)>,
-    pub proc_macro_processes: u16,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -1550,6 +1549,7 @@ fn shared_detached_file_key(file: &ManifestPath) -> String {
 
 #[derive(Clone)]
 pub(crate) struct SharedLoadConfig {
+    processes: usize,
     key: SharedAnalyzerLoadKey,
     prefill_caches: bool,
     num_worker_threads: usize,
@@ -1568,7 +1568,7 @@ impl SharedLoadConfig {
             },
             prefill_caches: self.prefill_caches,
             num_worker_threads: self.num_worker_threads,
-            proc_macro_processes: self.key.proc_macro_processes as usize,
+            proc_macro_processes: self.processes,
         }
     }
 }
@@ -1590,6 +1590,7 @@ fn shared_load_config_from_config(
     ignored_proc_macros.sort();
 
     Ok(SharedLoadConfig {
+        processes: config.proc_macro_num_processes(),
         key: SharedAnalyzerLoadKey {
             load_out_dirs_from_check: config.run_build_scripts(None),
             proc_macro_server: if config.expand_proc_macros() {
@@ -1601,11 +1602,6 @@ fn shared_load_config_from_config(
                 SharedAnalyzerProcMacroServerKey::None
             },
             ignored_proc_macros,
-            proc_macro_processes: if config.expand_proc_macros() {
-                u16::try_from(config.proc_macro_num_processes())?
-            } else {
-                0
-            },
         },
         prefill_caches: config.prefill_caches(),
         num_worker_threads: config.prime_caches_num_threads(),
@@ -1725,6 +1721,7 @@ struct SharedAnalyzerRuntimeSession {
     access: Arc<SharedWorldAccess>,
     id: u64,
     active: AtomicBool,
+    processes: std::sync::atomic::AtomicUsize,
 
     input_generation: Arc<AtomicU64>,
     view_generation: Arc<AtomicU64>,
@@ -1830,6 +1827,15 @@ impl SharedAnalyzerRuntimeSession {
         if self.active.swap(false, Ordering::SeqCst) {
             self.activity.set_busy(true);
             let mut world = self.world.lock().expect("shared world mutex poisoned");
+            if let Ok(mut pools) = POOLS.lock() {
+                for p in pools.iter_mut() {
+                    if p.users.remove(&self.id).is_some()
+                        && let Err(e) = p.resize()
+                    {
+                        tracing::error!(%e,"failed to resize proc-macro pool");
+                    }
+                }
+            }
             world.active_sessions -= 1;
             if world.active_sessions == 0 {
                 world.host.trigger_cancellation();
@@ -1942,6 +1948,7 @@ impl SharedAnalyzerRuntime {
             .register_session(view, Arc::clone(&view_generation));
         let session = Arc::new(SharedAnalyzerRuntimeSession {
             world: Arc::clone(&world),
+            processes: std::sync::atomic::AtomicUsize::new(config.load.processes),
             config,
             access,
             activity,
@@ -2524,6 +2531,9 @@ impl SharedAnalyzerRuntime {
         }
     }
 
+    pub(crate) fn set_proc_macro_processes(&self, n: usize) {
+        self.session.processes.store(n, Ordering::Relaxed);
+    }
     pub(crate) fn proc_macro_clients(
         &self,
     ) -> triomphe::Arc<[Option<anyhow::Result<ProcMacroClient>>]> {
@@ -2532,6 +2542,27 @@ impl SharedAnalyzerRuntime {
             .world
             .lock()
             .expect("shared world mutex poisoned");
+        let clients = world
+            .loaded_workspaces_in(self.workspace_indexes())
+            .filter_map(|ws| ws.proc_macro_client.as_ref()?.as_ref().ok().map(|(_, c)| c))
+            .collect::<Vec<_>>();
+        let n = self.session.processes.load(Ordering::Relaxed);
+        let mut pools = POOLS.lock().unwrap();
+        for pool in pools.iter_mut() {
+            let using = clients
+                .iter()
+                .any(|c| std::ptr::eq(Arc::as_ptr(c), pool.client.as_ptr()));
+            let previous = if using {
+                pool.users.insert(self.session_id(), n)
+            } else {
+                pool.users.remove(&self.session_id())
+            };
+            if previous != using.then_some(n)
+                && let Err(e) = pool.resize()
+            {
+                tracing::error!(%e,"failed to resize proc-macro pool");
+            }
+        }
         triomphe::Arc::from_iter(world.proc_macro_clients_for(&self.session.workspace_indexes))
     }
 
@@ -3362,43 +3393,55 @@ type ProcMacroSpawnKey = (
     FxHashMap<String, Option<String>>,
 );
 type SharedProcMacroClient = (ProcMacroSpawnKey, Arc<ProcMacroClient>);
-type ProcMacroPoolKey = (ProcMacroSpawnKey, usize);
+static POOLS: LazyLock<Mutex<Vec<MacroPool>>> = LazyLock::new(Mutex::default);
 
-#[derive(Default)]
-struct SharedProcMacroPools(Mutex<Vec<(ProcMacroPoolKey, Weak<ProcMacroClient>)>>);
+struct MacroPool {
+    key: ProcMacroSpawnKey,
+    client: Weak<ProcMacroClient>,
+    users: BTreeMap<u64, usize>,
+}
 
-impl SharedProcMacroPools {
+impl MacroPool {
+    fn resize(&self) -> std::io::Result<()> {
+        if let Some(client) = self.client.upgrade() {
+            let count = self.users.values().copied().max().unwrap_or(1);
+            client.resize(
+                count.try_into().expect("nonzero macro process count"),
+                &self.key.2,
+                self.key.1.as_ref(),
+            )?;
+        }
+        Ok(())
+    }
     fn client(
-        &self,
-        key: ProcMacroSpawnKey,
+        key: &ProcMacroSpawnKey,
         processes: usize,
         rejected: &[Arc<ProcMacroClient>],
     ) -> Result<Arc<ProcMacroClient>, ProcMacroLoadingError> {
-        let pool_key = (key.clone(), processes);
-        let mut pools = self.0.lock().map_err(proc_macro_loading_error)?;
-        pools.retain(|(_, client)| client.strong_count() != 0);
-
+        let mut pools = POOLS.lock().map_err(proc_macro_loading_error)?;
+        pools.retain(|p| p.client.strong_count() != 0);
         if let Some(client) = pools
             .iter()
-            .find(|(candidate, _)| candidate == &pool_key)
-            .and_then(|(_, client)| client.upgrade())
-            .filter(|client| client.exited().is_none())
-            .filter(|client| !rejected.iter().any(|old| Arc::ptr_eq(old, client)))
+            .rev()
+            .filter(|p| &p.key == key)
+            .filter_map(|p| p.client.upgrade())
+            .find(|c| c.exited().is_none() && !rejected.iter().any(|old| Arc::ptr_eq(old, c)))
         {
             return Ok(client);
         }
-
-        let (path, toolchain, env) = &key;
+        let (path, toolchain, env) = key;
         let client = Arc::new(
             ProcMacroClient::spawn(path, env, toolchain.as_ref(), processes)
                 .map_err(proc_macro_loading_error)?,
         );
-        pools.retain(|(candidate, _)| candidate != &pool_key);
-        pools.push((pool_key, Arc::downgrade(&client)));
+        pools.push(Self {
+            key: key.clone(),
+            client: Arc::downgrade(&client),
+            users: BTreeMap::new(),
+        });
         Ok(client)
     }
 }
-
 struct LoadedWorkspace {
     build_inputs: Arc<()>,
     immutable: Vec<vfs::loader::Entry>,
@@ -3657,17 +3700,13 @@ fn spawn_proc_macro_server(
     load_config: &LoadCargoConfig,
     rejected: &[Arc<ProcMacroClient>],
 ) -> Option<Result<SharedProcMacroClient, ProcMacroLoadingError>> {
-    static POOLS: OnceLock<SharedProcMacroPools> = OnceLock::new();
-
     let key = match proc_macro_spawn_key(workspace, extra_env, load_config)? {
         Ok(key) => key,
         Err(error) => return Some(Err(error)),
     };
 
     Some(
-        POOLS
-            .get_or_init(SharedProcMacroPools::default)
-            .client(key.clone(), load_config.proc_macro_processes, rejected)
+        MacroPool::client(&key, load_config.proc_macro_processes, rejected)
             .map(|client| (key, client)),
     )
 }
@@ -3698,7 +3737,6 @@ struct SharedWorld {
     applied_local_roots: rustc_hash::FxHashSet<SourceRootId>,
     applied_library_roots: rustc_hash::FxHashSet<SourceRootId>,
     applied_overlay_files: rustc_hash::FxHashSet<FileId>,
-    next_session_id: u64,
     active_sessions: usize,
     _lifetime: WorldLifetime,
 }
@@ -3733,7 +3771,6 @@ impl SharedWorld {
             applied_local_roots: rustc_hash::FxHashSet::default(),
             applied_library_roots: rustc_hash::FxHashSet::default(),
             applied_overlay_files: rustc_hash::FxHashSet::default(),
-            next_session_id: 1,
             active_sessions: 0,
             _lifetime: WorldLifetime,
         }
@@ -4702,8 +4739,8 @@ impl SharedWorld {
         crossbeam_channel::Receiver<()>,
         Arc<AtomicBool>,
     ) {
-        let id = self.next_session_id;
-        self.next_session_id += 1;
+        static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         self.active_sessions += 1;
         let (sender, receiver) = crossbeam_channel::bounded(1);
         let pending = Arc::new(AtomicBool::new(false));

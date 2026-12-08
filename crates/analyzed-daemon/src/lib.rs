@@ -560,6 +560,5 @@ fn load_key_from_shared(key: ra_ap_rust_analyzer::SharedAnalyzerLoadKey) -> Shar
             }
         },
         ignored_proc_macros: key.ignored_proc_macros,
-        proc_macro_processes: key.proc_macro_processes,
     }
 }

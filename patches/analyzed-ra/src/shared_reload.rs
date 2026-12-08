@@ -164,6 +164,8 @@ impl GlobalState {
         };
         let _p = tracing::info_span!("GlobalState::update_configuration").entered();
         let old_config = mem::replace(&mut self.config, Arc::new(config));
+        self.shared
+            .set_proc_macro_processes(self.config.proc_macro_num_processes());
         self.update_project_configuration(&old_config);
         self.update_cargo_configuration(&old_config);
 

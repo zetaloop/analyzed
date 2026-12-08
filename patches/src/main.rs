@@ -8,6 +8,7 @@ mod ide;
 mod ide_db;
 mod load_cargo;
 mod notify;
+mod proc_macro_api;
 mod ra;
 
 fn main() -> Result<()> {
@@ -21,6 +22,10 @@ fn main() -> Result<()> {
     let hir = root.dependency("hir")?;
     let packages = [
         ("analyzed-ra-vfs-notify", root.dependency("vfs-notify")?),
+        (
+            "analyzed-ra-proc-macro-api",
+            root.dependency("proc-macro-api")?,
+        ),
         ("analyzed-ra-base-db", hir.dependency("base-db")?),
         ("analyzed-ra-hir-expand", hir.dependency("hir-expand")?),
         ("analyzed-ra-hir-def", hir.dependency("hir-def")?),
@@ -54,6 +59,7 @@ fn main() -> Result<()> {
         let mut sources = package.prepare(out.join(name))?;
         match *name {
             "analyzed-ra-vfs-notify" => notify::patch(&mut sources)?,
+            "analyzed-ra-proc-macro-api" => proc_macro_api::patch(&mut sources)?,
             "analyzed-ra-base-db" => base_db::patch(&mut sources)?,
             "analyzed-ra-hir-def" | "analyzed-ra-hir-ide" => {
                 sources.edit("src/test_db.rs", |source| {
@@ -115,6 +121,11 @@ fn main() -> Result<()> {
                     .as_table_mut()
                     .unwrap()
                     .insert("smallvec".into(), "1".into());
+            }
+            if *name == "analyzed-ra-proc-macro-api" {
+                manifest.insert("dev-dependencies".into(), toml::toml! {
+                    proc-macro-api = { package = "analyzed-ra-proc-macro-api", path = ".", features = ["in-ra", "in-proc-macro-srv"] }
+                }.into());
             }
             if matches!(
                 *name,

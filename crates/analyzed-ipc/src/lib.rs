@@ -301,7 +301,6 @@ pub struct SharedWorldLoadKey {
     pub load_out_dirs_from_check: bool,
     pub proc_macro_server: ProcMacroServerKey,
     pub ignored_proc_macros: Vec<(Box<str>, Vec<Box<str>>)>,
-    pub proc_macro_processes: u16,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
