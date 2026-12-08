@@ -4,7 +4,6 @@ use std::error::Error;
 
 pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     sources.edit("src/lib.rs", patch_ide_db_source)?;
-    sources.edit("src/search.rs", patch_search_source)?;
     sources.edit("src/symbol_index.rs", patch_symbol_index_source)?;
     Ok(())
 }
@@ -15,13 +14,13 @@ fn patch_ide_db_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         .mount_module("mod visibility", "visibility.rs")?;
     source
         .select(item("RootDatabase"))?
-        .add_field("visible_files: Option<std::sync::Arc<rustc_hash::FxHashSet<vfs::FileId>>>")?;
+        .add_field("crate_view: Option<std::sync::Arc<base_db::CrateView>>")?;
     source
         .select(item("RootDatabase::clone").record("Self"))?
-        .add_field("visible_files: self.visible_files.clone()")?;
+        .add_field("crate_view: self.crate_view.clone()")?;
     source
         .select(item("RootDatabase::new").record("RootDatabase"))?
-        .add_field("visible_files: None")?;
+        .add_field("crate_view: None")?;
     source.select(root())?.mount_module("pub mod gc", "gc.rs")?;
     source
         .select(item("RootDatabase"))?
@@ -44,34 +43,44 @@ fn patch_ide_db_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn patch_search_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+fn patch_symbol_index_source(source: &mut Source) -> r#override::Result<()> {
+    let world = item("world_symbols");
+    for search in ["for_each_with", "map"] {
+        source
+            .select(
+                world
+                    .clone()
+                    .call(search)
+                    .has(root().call("SymbolIndex::library_symbols"))
+                    .call("roots"),
+            )?
+            .set_value("crate::visibility::library_crates(db)")?;
+    }
+    let library = item("library_symbols").has(root().call("InternedSourceRootId::new"));
+    let tracked = item("library_symbols::library_symbols");
     source
-        .select(root().import("all_crates"))?
-        .redirect("crate::visibility::all_crates")?;
-    source
-        .select(root())?
-        .add_use("use crate::visibility::CrateVisibility;")?;
-    source
-        .select(item("reverse_dependencies").call("transitive_reverse_dependencies"))?
-        .redirect("visible_reverse_dependencies")?;
-    Ok(())
-}
+        .select(tracked.clone().call("flat_map"))?
+        .set_value("Crate::from(krate).modules(db).into_iter()")?;
 
-fn patch_symbol_index_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    for f in [library, tracked] {
+        source
+            .select(f.clone().parameter("source_root_id"))?
+            .set_type("base_db::Crate")?;
+        source
+            .select(f.parameter("source_root_id"))?
+            .set_binding("krate")?;
+    }
     source
-        .select(item("resolve_path_to_modules").parameter("db"))?
-        .set_type("&RootDatabase")?;
+        .select(root().call("InternedSourceRootId::new"))?
+        .set_value("krate")?;
+    for name in ["InternedSourceRootId", "SourceRootId", "LibraryRoots"] {
+        source.select(root().import(name))?.remove()?;
+    }
     source
-        .select(item("world_symbols").call("source_root_crates"))?
-        .redirect("crate::visibility::source_root_crates")?;
+        .select(item("extern_prelude_symbols::extern_prelude_symbols").call("Crate::all"))?
+        .set_value("base_db::raw_all_crates(db).iter().copied().map(Crate::from)")?;
     source
-        .select(item("resolve_path_to_modules").call("Crate::all"))?
-        .redirect("crate::visibility::all_hir_crates")?;
-    source
-        .select(item("resolve_path_to_modules").call("source_root_crates"))?
-        .redirect("crate::visibility::source_root_crates")?;
-    source
-        .select(item("world_symbols").call("search").argument("cb"))?
+        .select(world.call("search").argument("cb"))?
         .wrap("crate::visibility::visible_symbols(db, _)")?;
     Ok(())
 }

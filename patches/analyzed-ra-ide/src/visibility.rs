@@ -1,6 +1,6 @@
 use std::{any::Any, fmt, panic::RefUnwindSafe, sync::Arc};
 
-use ide_db::{FileId, FxHashSet, RootDatabase, base_db::Crate};
+use ide_db::base_db::CrateView;
 
 use crate::{Analysis, AnalysisHost};
 
@@ -32,9 +32,9 @@ impl Analysis {
 }
 
 impl AnalysisHost {
-    pub fn analysis_with_visible_files(
+    pub fn analysis_with_view(
         &self,
-        visible_files: Arc<FxHashSet<FileId>>,
+        view: Arc<CrateView>,
         activity: Arc<ide_db::gc::Activity>,
     ) -> Analysis {
         Analysis {
@@ -42,12 +42,8 @@ impl AnalysisHost {
                 .db
                 .clone()
                 .with_snapshot_activity(activity)
-                .with_visible_files(visible_files),
+                .with_crate_view(view),
             guard: None,
         }
     }
-}
-
-pub(crate) fn all_crates(db: &RootDatabase) -> Vec<Crate> {
-    db.visible_base_crates(ide_db::base_db::all_crates(db).iter().copied())
 }

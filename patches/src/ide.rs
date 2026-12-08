@@ -4,7 +4,6 @@ use std::error::Error;
 
 pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     sources.edit("src/lib.rs", patch_ide_source)?;
-    sources.edit("src/view_crate_graph.rs", patch_view_crate_graph_source)?;
     sources.edit(
         "src/syntax_highlighting/tests.rs",
         patch_syntax_highlighting_benches,
@@ -29,13 +28,6 @@ fn patch_ide_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         .select(item("AnalysisHost::trigger_garbage_collection").call("hir::collect_ty_garbage"))?
         .set_value("self.db.request_garbage_collection()")?;
 
-    Ok(())
-}
-
-fn patch_view_crate_graph_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
-    source
-        .select(root().import("all_crates"))?
-        .redirect("crate::visibility::all_crates")?;
     Ok(())
 }
 

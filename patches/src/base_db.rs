@@ -5,12 +5,30 @@ use r#override::{Source, Sources, item, root};
 pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     sources.edit("src/input.rs", patch_input)?;
     sources.edit("src/lib.rs", |source| {
-        source.select(root().import("UniqueCrateData"))?.remove()
+        source.select(root().import("UniqueCrateData"))?.remove()?;
+        source
+            .select(item("SourceDatabase"))?
+            .add_bound("CrateVisibility")?;
+        source
+            .select(item("all_crates"))?
+            .rename("raw_all_crates")?;
+        source
+            .select(item("source_root_crates").has(root().call("InternedSourceRootId::new")))?
+            .rename("raw_source_root_crates")?;
+        source
+            .select(root())?
+            .mount_module("mod visibility", "visibility.rs")?;
+        source.select(root())?.add_use(
+            "pub use visibility::{CrateView, CrateVisibility, all_crates, source_root_crates};",
+        )
     })
 }
 
 fn patch_input(source: &mut Source) -> Result<(), Box<dyn Error>> {
     let set = item("CrateGraphBuilder::set_in_db");
+    source
+        .select(set.clone().call("all_crates"))?
+        .redirect("crate::raw_all_crates")?;
     let go = set.clone().item("go");
     source
         .select(

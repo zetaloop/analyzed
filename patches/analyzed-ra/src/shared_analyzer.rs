@@ -1823,7 +1823,7 @@ impl SharedAnalyzerSnapshotToken {
     }
 }
 
-// Visible crate roots and the session mappings only move when the world's
+// The crate view and session mappings only move when the world's
 // inputs move. Recomputing them on every snapshot walks every crate in the
 // merged world and re-verifies it against the current salsa revision, which
 // under cross-session write traffic turns each snapshot into seconds of
@@ -1831,7 +1831,7 @@ impl SharedAnalyzerSnapshotToken {
 #[derive(Default)]
 struct SharedAnalysisCache {
     generation: Option<u64>,
-    visible_files: Arc<rustc_hash::FxHashSet<FileId>>,
+    view: Arc<ide_db::base_db::CrateView>,
 }
 
 impl SharedAnalyzerRuntimeSession {
@@ -1935,7 +1935,7 @@ impl SharedAnalyzerRuntime {
             .world
             .lock()
             .expect("shared world mutex poisoned");
-        let roots = self.visible_crate_roots(&world);
+        let roots = self.crate_view(&world);
         world.priming_scope(self.session_id(), self.workspace_indexes(), &roots, state)
     }
 
@@ -2767,16 +2767,11 @@ impl SharedAnalyzerRuntime {
         if !self.session.active.load(Ordering::SeqCst) {
             return Err(ide_db::base_db::salsa::Cancelled::Local);
         }
-        let visible_files = self.visible_crate_roots(&world);
-        Ok((
-            world
-                .host
-                .analysis_with_visible_files(visible_files, activity),
-            snapshot,
-        ))
+        let view = self.crate_view(&world);
+        Ok((world.host.analysis_with_view(view, activity), snapshot))
     }
 
-    fn visible_crate_roots(&self, world: &SharedWorld) -> Arc<rustc_hash::FxHashSet<FileId>> {
+    fn crate_view(&self, world: &SharedWorld) -> Arc<ide_db::base_db::CrateView> {
         let generation = self.session.input_generation.load(Ordering::SeqCst);
         let mut cache = self
             .session
@@ -2784,7 +2779,7 @@ impl SharedAnalyzerRuntime {
             .lock()
             .expect("shared analyzer analysis cache mutex poisoned");
         if cache.generation != Some(generation) {
-            cache.visible_files = Arc::new(world.session_visible_crate_roots(
+            cache.view = Arc::new(world.session_crate_view(
                 self.session_id(),
                 self.workspace_indexes(),
                 &self.session.excluded_paths,
@@ -2792,7 +2787,7 @@ impl SharedAnalyzerRuntime {
             self.refresh_session_cache(world);
             cache.generation = Some(generation);
         }
-        Arc::clone(&cache.visible_files)
+        Arc::clone(&cache.view)
     }
 
     pub(crate) fn analysis(&self) -> Analysis {
@@ -4803,7 +4798,7 @@ impl SharedWorld {
         &self,
         session_id: u64,
         workspaces: &[usize],
-        visible_roots: &rustc_hash::FxHashSet<FileId>,
+        view: &ide_db::base_db::CrateView,
         state: &crate::global_state::GlobalState,
     ) -> triomphe::Arc<[ide::Crate]> {
         let db = self.host.raw_database();
@@ -4811,11 +4806,8 @@ impl SharedWorld {
         mappings.refresh(self, session_id, workspaces);
         let root_to_crates: FxHashMap<AbsPathBuf, Vec<ide::Crate>> = {
             let mut root_to_crates: FxHashMap<AbsPathBuf, Vec<ide::Crate>> = FxHashMap::default();
-            for &krate in &*all_crates(db) {
+            for &krate in &*view.crates {
                 let root_file = krate.data(db).root_file_id;
-                if !visible_roots.contains(&root_file) {
-                    continue;
-                }
                 let Some(path) = mappings
                     .path(root_file)
                     .and_then(|path| path.as_path().map(ToOwned::to_owned))
@@ -5428,37 +5420,24 @@ impl SharedWorld {
             .collect();
     }
 
-    fn session_visible_crate_roots(
+    fn session_crate_view(
         &self,
         session_id: u64,
         workspaces: &[usize],
         excluded_paths: &[String],
-    ) -> rustc_hash::FxHashSet<FileId> {
+    ) -> ide_db::base_db::CrateView {
         let db = self.host.raw_database();
         let overlay = self.session_overlays.get(&session_id);
-        let overlay_base_crates = overlay
-            .map(|overlay| overlay.crates.keys().copied().collect::<BTreeSet<_>>())
-            .unwrap_or_default();
-        let view_workspaces = self.loaded_workspaces_in(workspaces).collect::<Vec<_>>();
-        let mut visible_files = rustc_hash::FxHashSet::default();
-
-        for krate in &self.base_crates {
-            let root_file = krate.data(db).root_file_id;
-            if view_workspaces
-                .iter()
-                .any(|workspace| workspace.crates.contains(krate))
-                && !overlay_base_crates.contains(krate)
-                && !self.file_is_excluded(root_file, excluded_paths)
-            {
-                visible_files.insert(root_file);
-            }
-        }
-
+        let mut visible = self
+            .loaded_workspaces_in(workspaces)
+            .flat_map(|ws| ws.crates.iter().copied())
+            .filter(|krate| !self.file_is_excluded(krate.data(db).root_file_id, excluded_paths))
+            .collect::<rustc_hash::FxHashSet<_>>();
         if let Some(overlay) = overlay {
-            visible_files.extend(overlay.crates.values().copied());
+            visible.retain(|krate| !overlay.crates.contains_key(krate));
+            visible.extend(overlay.visible_crates.iter().copied());
         }
-
-        visible_files
+        ide_db::base_db::CrateView::new(db, &visible)
     }
 
     fn file_is_excluded(&self, file_id: FileId, excluded_paths: &[String]) -> bool {

@@ -52,6 +52,13 @@ fn main() -> Result<()> {
         let mut sources = package.prepare(out.join(name))?;
         match *name {
             "analyzed-ra-base-db" => base_db::patch(&mut sources)?,
+            "analyzed-ra-hir-def" | "analyzed-ra-hir-ide" => {
+                sources.edit("src/test_db.rs", |source| {
+                    source
+                        .select(r#override::root())?
+                        .mount_module("mod visibility", "test_visibility.rs")
+                })?
+            }
             "analyzed-ra-hir-expand" => sources.edit("src/change.rs", |source| {
                 let apply = item("ChangeWithProcMacros::apply");
                 source
