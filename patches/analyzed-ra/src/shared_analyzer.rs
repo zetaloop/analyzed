@@ -2510,7 +2510,7 @@ impl SharedAnalyzerRuntime {
     }
 
     pub(crate) fn config_generation_changed(&self) -> bool {
-        let generation = self.session.input_generation.load(Ordering::SeqCst);
+        let generation = self.session.view_generation.load(Ordering::SeqCst);
         self.session
             .config_generation_seen
             .swap(generation, Ordering::SeqCst)
@@ -4143,6 +4143,7 @@ impl SharedWorld {
             .filter(|view| affected(view))
         {
             view.generation.fetch_add(1, Ordering::SeqCst);
+            _ = view.sender.try_send(());
         }
     }
 

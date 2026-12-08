@@ -111,8 +111,7 @@ impl crate::global_state::GlobalState {
             tracing::error!("failed to apply shared analyzer base file changes: {error}");
             return (false, None);
         }
-        let generation_changed_after_changes = shared.config_generation_changed();
-        let force_overlay_rebuild = generation_changed || generation_changed_after_changes;
+        let generation_changed = shared.config_generation_changed() || generation_changed;
 
         if changed || generation_changed {
             let open_files = self
@@ -128,7 +127,7 @@ impl crate::global_state::GlobalState {
                 .collect::<Vec<_>>();
 
             let sync_start = Instant::now();
-            let sync = match shared.sync_open_files(open_files, force_overlay_rebuild) {
+            let sync = match shared.sync_open_files(open_files, generation_changed) {
                 Ok(sync) => sync,
                 Err(error) => {
                     tracing::error!("failed to sync shared analyzer overlay: {error}");
