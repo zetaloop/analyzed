@@ -14,9 +14,9 @@ use ide::{Analysis, AnalysisHost, FileId};
 use ide_db::{
     FxHashMap,
     base_db::{
-        CrateGraphBuilder, DependencyBuilder, FileSet, LibraryRoots, LocalRoots,
-        ProcMacroLoadingError, ProcMacroPaths, SourceDatabase, SourceRoot, SourceRootId,
-        all_crates,
+        CrateBuilderId, CrateGraphBuilder, CratesIdMap, DependencyBuilder, FileSet, LibraryRoots,
+        LocalRoots, ProcMacroLoadingError, ProcMacroPaths, SourceDatabase, SourceRoot,
+        SourceRootId, all_crates,
         salsa::{Durability, Revision, Setter as _},
     },
 };
@@ -3299,6 +3299,12 @@ struct ActiveSessionOverlay {
     files_by_path: BTreeMap<String, ActiveOverlayFile>,
     layer: FileLayer,
     crates: BTreeMap<ide::Crate, FileId>,
+    visible_crates: rustc_hash::FxHashSet<ide::Crate>,
+}
+
+struct OverlayGraph {
+    graph: CrateGraphBuilder,
+    overlays: BTreeMap<(u64, ide::Crate), CrateBuilderId>,
 }
 
 impl ActiveSessionOverlay {
@@ -3461,6 +3467,7 @@ impl SharedProcMacroPools {
 }
 
 struct LoadedWorkspace {
+    crates: rustc_hash::FxHashSet<ide::Crate>,
     summary: WorkspaceSummary,
     root_path: String,
     workspace: ProjectWorkspace,
@@ -4405,6 +4412,7 @@ impl SharedWorld {
 
         (
             LoadedWorkspace {
+                crates: Default::default(),
                 summary: loaded.summary,
                 root_path: path_key(&VfsPath::from(
                     loaded.workspace.workspace_root().to_path_buf(),
@@ -4456,20 +4464,11 @@ impl SharedWorld {
     }
 
     fn apply_base_inputs(&mut self, file_texts: Vec<(FileId, Option<String>)>) {
-        let (source_roots, change) = self.base_input_change(file_texts);
-        self.apply_source_roots(source_roots);
-        self.host.apply_change(change);
-        self.refresh_base_inputs();
-    }
-
-    fn base_input_change(
-        &self,
-        file_texts: Vec<(FileId, Option<String>)>,
-    ) -> (Vec<SourceRoot>, ChangeWithProcMacros) {
         let mut change = ChangeWithProcMacros::default();
         let mut source_roots = Vec::new();
         let mut crate_graph = CrateGraphBuilder::default();
         let mut proc_macros = ProcMacrosBuilder::default();
+        let mut workspace_crates = Vec::with_capacity(self.loaded_workspaces.len());
 
         for input in self
             .loaded_workspaces
@@ -4484,6 +4483,7 @@ impl SharedWorld {
                     proc_macros.insert(crate_id, proc_macro.clone());
                 }
             }
+            workspace_crates.push(crate_id_map);
         }
 
         change.set_crate_graph(crate_graph);
@@ -4492,7 +4492,20 @@ impl SharedWorld {
             change.change_file(file_id, text);
         }
 
-        (source_roots, change)
+        self.apply_source_roots(source_roots);
+        let ids = self.apply_crate_graph(change);
+        for (workspace, builders) in self.loaded_workspaces.iter_mut().zip(workspace_crates) {
+            workspace.crates = builders.values().map(|id| ids[id]).collect();
+        }
+        self.refresh_base_inputs();
+    }
+
+    fn apply_crate_graph(&mut self, change: ChangeWithProcMacros) -> CratesIdMap {
+        let db = self.host.raw_database_mut();
+        ide_db::base_db::salsa::Database::trigger_cancellation(db);
+        change
+            .apply(db)
+            .expect("shared graph change contains a crate graph")
     }
 
     fn base_file_workspaces(
@@ -5163,16 +5176,19 @@ impl SharedWorld {
                 source_path.clone(),
             ));
 
-            let seed_crates = self.base_crates.iter().copied().filter(|krate| {
-                self.source_root_for_file(krate.data(db).root_file_id).ok()
-                    == Some(base_source_root)
-            });
+            let seed_crates = view_workspaces
+                .iter()
+                .flat_map(|ws| ws.crates.iter().copied())
+                .filter(|krate| {
+                    self.source_root_for_file(krate.data(db).root_file_id).ok()
+                        == Some(base_source_root)
+                });
             for krate in seed_crates {
                 for krate in krate.transitive_rev_deps(db) {
                     let root_file = krate.data(db).root_file_id;
                     if !view_workspaces
                         .iter()
-                        .any(|workspace| workspace._vfs.contains_file(root_file))
+                        .any(|workspace| workspace.crates.contains(&krate))
                     {
                         continue;
                     }
@@ -5240,7 +5256,10 @@ impl SharedWorld {
     fn populate_overlay_crates(&self, overlay: &mut ActiveSessionOverlay) -> anyhow::Result<()> {
         let db = self.host.raw_database();
 
-        for &krate in &self.base_crates {
+        for &krate in self
+            .loaded_workspaces_in(&overlay.workspaces)
+            .flat_map(|ws| &ws.crates)
+        {
             let root_file = krate.data(db).root_file_id;
             let source_root_id = self.source_root_for_file(root_file)?;
             let source_root = db.source_root(source_root_id).source_root(db);
@@ -5267,7 +5286,8 @@ impl SharedWorld {
     ) -> anyhow::Result<Vec<FileId>> {
         let source_roots = self.overlay_source_roots()?;
         let mut change = ChangeWithProcMacros::default();
-        change.set_crate_graph(self.overlay_crate_graph()?);
+        let graph = self.overlay_crate_graph()?;
+        change.set_crate_graph(graph.graph);
         self.apply_source_roots(source_roots);
         let db = self.host.raw_database_mut();
         for &(_, file_id) in &removed {
@@ -5283,7 +5303,17 @@ impl SharedWorld {
                 }
             }
         }
-        self.host.apply_change(change);
+        let ids = self.apply_crate_graph(change);
+        for overlay in self.session_overlays.values_mut() {
+            overlay.visible_crates.clear();
+        }
+        for ((session, _), builder) in graph.overlays {
+            self.session_overlays
+                .get_mut(&session)
+                .unwrap()
+                .visible_crates
+                .insert(ids[&builder]);
+        }
         Ok(removed
             .into_iter()
             .map(|(key, file_id)| {
@@ -5362,7 +5392,7 @@ impl SharedWorld {
         Ok(roots)
     }
 
-    fn overlay_crate_graph(&self) -> anyhow::Result<CrateGraphBuilder> {
+    fn overlay_crate_graph(&self) -> anyhow::Result<OverlayGraph> {
         let db = self.host.raw_database();
         let mut graph = CrateGraphBuilder::default();
         let mut base_builders = BTreeMap::new();
@@ -5453,7 +5483,10 @@ impl SharedWorld {
         }
 
         graph.shrink_to_fit();
-        Ok(graph)
+        Ok(OverlayGraph {
+            graph,
+            overlays: overlay_builders,
+        })
     }
 
     fn allocate_overlay_file_id(&mut self, key: &str) -> FileId {
@@ -5508,7 +5541,7 @@ impl SharedWorld {
             let root_file = krate.data(db).root_file_id;
             if view_workspaces
                 .iter()
-                .any(|workspace| workspace._vfs.contains_file(root_file))
+                .any(|workspace| workspace.crates.contains(krate))
                 && !overlay_base_crates.contains(krate)
                 && !self.file_is_excluded(root_file, excluded_paths)
             {

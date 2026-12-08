@@ -1,6 +1,6 @@
 use std::{env, fs, io, path::Path, process::Command};
 
-use r#override::{Manifest, Package, Result};
+use r#override::{Manifest, Package, Result, item};
 use toml::Value;
 
 mod base_db;
@@ -52,6 +52,13 @@ fn main() -> Result<()> {
         let mut sources = package.prepare(out.join(name))?;
         match *name {
             "analyzed-ra-base-db" => base_db::patch(&mut sources)?,
+            "analyzed-ra-hir-expand" => sources.edit("src/change.rs", |source| {
+                let apply = item("ChangeWithProcMacros::apply");
+                source
+                    .select(apply.clone())?
+                    .set_return_type("Option<base_db::CratesIdMap>")?;
+                source.select(apply.if_expr())?.wrap("{ _; crates_id_map }")
+            })?,
             "analyzed-ra" => ra::patch(&mut sources)?,
             "analyzed-ra-ide" => ide::patch(&mut sources)?,
             "analyzed-ra-ide-db" => ide_db::patch(&mut sources)?,
