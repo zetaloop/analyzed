@@ -78,7 +78,7 @@ impl Disk {
                             }
                         }
                         Message::Loaded { files } | Message::Changed { files } => {
-                            let Some(world) = weak.upgrade() else { return };
+                            let Some(world) = weak.upgrade() else { continue };
                             let files = files
                                 .into_iter()
                                 .map(|(path, bytes)| {
