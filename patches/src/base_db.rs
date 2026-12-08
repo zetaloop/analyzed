@@ -1,0 +1,92 @@
+use std::error::Error;
+
+use r#override::{Source, Sources, item, root};
+
+pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
+    sources.edit("src/input.rs", patch_input)?;
+    sources.edit("src/lib.rs", |source| {
+        source.select(root().import("UniqueCrateData"))?.remove()
+    })
+}
+
+fn patch_input(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    let set = item("CrateGraphBuilder::set_in_db");
+    let go = set.clone().item("go");
+    source
+        .select(
+            set.clone()
+                .for_loop()
+                .call("go")
+                .argument("visited_root_files"),
+        )?
+        .set_value("&duplicate_roots")?;
+    source
+        .select(go.clone().call("go").argument("visited_root_files"))?
+        .set_value("duplicate_roots")?;
+    source
+        .select(go.clone().parameter("visited_root_files"))?
+        .set_type("&FxHashSet<FileId>")?;
+    source
+        .select(go.clone().parameter("visited_root_files"))?
+        .set_binding("duplicate_roots")?;
+    source
+        .select(set.clone().binding("visited_root_files").value())?
+        .set_value("self.duplicate_roots()")?;
+    source
+        .select(set.clone().binding("visited_root_files"))?
+        .set_binding("duplicate_roots")?;
+    source
+        .select(go.clone().binding("disambiguator").value())?
+        .set_value("crates_map.0.entry(crate_data.root_file_id).or_default()")?;
+    source
+        .select(go.clone().binding("disambiguator"))?
+        .set_binding("mut candidates")?;
+    source
+        .select(go.clone().body().region(
+            root().binding("unique_crate_data").before(),
+            root().binding("unique_crate_data").after(),
+        ))?
+        .remove()?;
+    let occupied = go.clone().arm("Entry::Occupied");
+    source
+        .select(
+            occupied
+                .clone()
+                .body()
+                .region(root().binding("old_crate").after(), root().end()),
+        )?
+        .retain()?;
+    source
+        .select(occupied.pattern("Entry::Occupied"))?
+        .set_binding("variants::Slot::Update(old_crate)")?;
+    let vacant = go.clone().arm("Entry::Vacant");
+    source
+        .select(vacant.clone().call("insert"))?
+        .set_value("candidates.push(input)")?;
+    source
+        .select(vacant.pattern("Entry::Vacant"))?
+        .set_binding("variants::Slot::New")?;
+    source.select(go.clone().binding("crate_input").value().call("entry"))?.set_value("krate.slot(db, &crate_data, &candidates, duplicate_roots.contains(&crate_data.root_file_id))")?;
+    source
+        .select(go.binding("crate_input").value())?
+        .add_arm("variants::Slot::Exact(input) => input")?;
+    for name in ["UniqueCrateData", "CratesMap"] {
+        source.select(item(name))?.remove()?;
+    }
+    for name in [
+        "HashableCfgOptions",
+        "Entry",
+        "BuildHasherDefault",
+        "FxHasher",
+        "DashMap",
+    ] {
+        source.select(root().import(name))?.remove()?;
+    }
+    source
+        .select(root())?
+        .mount_module("mod variants", "variants.rs")?;
+    source
+        .select(root())?
+        .add_use("pub use variants::CratesMap;")?;
+    Ok(())
+}

@@ -1,0 +1,56 @@
+use std::hash::BuildHasherDefault;
+
+use dashmap::DashMap;
+use rustc_hash::{FxHashSet, FxHasher};
+use smallvec::SmallVec;
+
+use super::{BuiltCrateData, Crate, CrateBuilder, CrateGraphBuilder, FileId, SourceDatabase};
+
+#[derive(Debug, Default)]
+pub struct CratesMap(
+    pub(super) DashMap<FileId, SmallVec<[Crate; 1]>, BuildHasherDefault<FxHasher>>,
+);
+
+pub(super) enum Slot {
+    Exact(Crate),
+    Update(Crate),
+    New,
+}
+
+impl CrateGraphBuilder {
+    pub(super) fn duplicate_roots(&self) -> FxHashSet<FileId> {
+        let mut seen = FxHashSet::default();
+        self.iter()
+            .map(|id| self[id].basic.root_file_id)
+            .filter(|&root| !seen.insert(root))
+            .collect()
+    }
+}
+
+impl CrateBuilder {
+    pub(super) fn slot(
+        &self,
+        db: &dyn SourceDatabase,
+        data: &BuiltCrateData,
+        candidates: &[Crate],
+        shared_root: bool,
+    ) -> Slot {
+        if !shared_root && let [only] = candidates {
+            return Slot::Update(*only);
+        }
+        for &krate in candidates {
+            if krate.data(db) == data
+                && krate.extra_data(db) == &self.extra
+                && krate.cfg_options(db) == &self.cfg_options
+                && krate.env(db) == &self.env
+                && krate.workspace_data(db) == &self.ws_data
+            {
+                return Slot::Exact(krate);
+            }
+        }
+        if !shared_root && let Some(&old) = candidates.first() {
+            return Slot::Update(old);
+        }
+        Slot::New
+    }
+}

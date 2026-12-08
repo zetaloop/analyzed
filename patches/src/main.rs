@@ -3,6 +3,7 @@ use std::{env, fs, io, path::Path, process::Command};
 use r#override::{Manifest, Package, Result};
 use toml::Value;
 
+mod base_db;
 mod ide;
 mod ide_db;
 mod load_cargo;
@@ -50,6 +51,7 @@ fn main() -> Result<()> {
     for (name, package) in &packages {
         let mut sources = package.prepare(out.join(name))?;
         match *name {
+            "analyzed-ra-base-db" => base_db::patch(&mut sources)?,
             "analyzed-ra" => ra::patch(&mut sources)?,
             "analyzed-ra-ide" => ide::patch(&mut sources)?,
             "analyzed-ra-ide-db" => ide_db::patch(&mut sources)?,
@@ -91,6 +93,12 @@ fn main() -> Result<()> {
                 .as_table_mut()
                 .unwrap()
                 .insert("test".into(), parity.into());
+            if *name == "analyzed-ra-base-db" {
+                manifest["dependencies"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("smallvec".into(), "1".into());
+            }
             if matches!(
                 *name,
                 "analyzed-ra"
