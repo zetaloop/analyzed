@@ -34,13 +34,13 @@ When bumping the upstream pin, update `patches/Cargo.toml` (including `[package.
 
 ## Platform & IPC
 
-Endpoints:
+IPC uses `daemn` with the endpoint name `analyzed.<UID>` on Unix and `analyzed.<SID>` on Windows. Accepted connections must belong to the daemon's OS account.
 
-- Linux: `$XDG_RUNTIME_DIR/analyzed/daemon.sock`
-- macOS: `$TMPDIR/analyzed/daemon.sock`
-- Windows: `\\.\pipe\analyzed.<USERNAME>` (overlapped I/O) and `Global\analyzed.<USERNAME>.startup`
+- Linux: abstract Unix stream
+- macOS: Unix socket pair exchanged through the Mach bootstrap namespace
+- Windows: overlapped named pipe
 
-The daemon writes nothing to the user's home directory or project directories.
+`daemn` owns transport handles and single-instance startup coordination, creating no socket, lock, or state files on disk.
 
 ## Verification
 
@@ -74,7 +74,7 @@ actionlint -verbose
 
 - `crates/analyzed`: CLI binary (`status`, `stop`, `daemon`, stdio-to-daemon LSP proxy, and upstream CLI forwarding).
 - `crates/analyzed-daemon`: background listener, client session management, and daemon lifecycle.
-- `crates/analyzed-ipc`: wire protocol, startup lock, and Unix socket / Windows named-pipe transports.
+- `crates/analyzed-ipc`: wire protocol and status structures.
 - `patches`: generator workspace that produces the 18 patched `analyzed-ra*` crates.
 - `xtask`: release packaging (`cargo xtask dist`, taking `--training-dir` on PGO targets) and CI job matrix generation (`cargo xtask matrix`).
 

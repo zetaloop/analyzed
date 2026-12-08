@@ -1,3 +1,3 @@
 # analyzed-daemon
 
-Background service for [analyzed](https://github.com/zetaloop/analyzed). Listens on the per-user Unix socket or Windows named pipe, manages LSP client connections, and attaches compatible sessions to shared analysis databases.
+Background service for [analyzed](https://github.com/zetaloop/analyzed). Uses [daemn](https://crates.io/crates/daemn) for local connections and process startup, and attaches compatible LSP sessions to shared analysis databases.

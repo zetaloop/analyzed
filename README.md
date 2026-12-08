@@ -25,7 +25,7 @@ Each release pins a single rust-analyzer release; `cargo patches` generates the 
 
 Point your editor's rust-analyzer binary setting at `analyzed`. The first session starts the daemon in the background automatically.
 
-The daemon stays running after editors close, and new sessions attach to an existing daemon if one is already listening. After upgrading `analyzed`, run `analyzed stop` so the next session launches the new binary.
+The daemon stays running after editors close, and new sessions attach to an existing daemon if one is already listening. Run `analyzed stop` before upgrading `analyzed` so the running daemon exits and the next session launches the new binary.
 
 ```sh
 analyzed status              # print daemon and session state as JSON
@@ -33,9 +33,9 @@ analyzed stop                # stop the background daemon
 analyzed daemon --foreground # run the daemon in the current terminal
 ```
 
-Upstream rust-analyzer subcommands (such as `diagnostics`, `analysis-stats`, `scip`, `lsif`, `ssr`, and `prime-caches`) are forwarded to the bundled CLI.
+Upstream rust-analyzer options and subcommands (such as `--log-file`, `--print-config-schema`, `diagnostics`, `analysis-stats`, `scip`, `lsif`, `ssr`, and `prime-caches`) are forwarded to the bundled CLI.
 
-The daemon listens on `$XDG_RUNTIME_DIR/analyzed/daemon.sock` on Linux, `$TMPDIR/analyzed/daemon.sock` on macOS, and `\\.\pipe\analyzed.<USERNAME>` on Windows. It writes no files to your home directory or project directories.
+The daemon listens on an OS-managed per-user endpoint (`analyzed.<UID>` on Unix, `analyzed.<SID>` on Windows, reported by `analyzed status`) and creates no socket, lock, or state files on disk.
 
 ## Sharing
 

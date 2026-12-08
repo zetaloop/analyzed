@@ -1,24 +1,25 @@
 use std::{
+    collections::BTreeMap,
     env,
-    io::{self, BufReader, Write},
+    io::{self, BufRead, BufReader, Write},
     path::PathBuf,
-    process::{self, Child, Command, Stdio},
+    process,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use analyzed_ipc::{
     BackendKey, BackendSnapshot, BackendSnapshotState, CargoConfigKey, DaemonRequest,
-    DaemonResponse, DaemonSnapshot, DatabaseConfigKey, Hello, IpcStream, LSP_SESSION_FINISHED,
-    LspSession, ProcMacroServerKey, RuntimePaths, SharedWorldKey, SharedWorldLoadKey, StartupLock,
-    Stop, WorkspaceSnapshot, WorkspaceViewKey, accept_client, bind_listener, read_json_line,
-    write_json_line,
+    DaemonResponse, DaemonSnapshot, DatabaseConfigKey, Hello, IpcError, LSP_SESSION_FINISHED,
+    LspSession, ProcMacroServerKey, SharedWorldKey, SharedWorldLoadKey, Stop, WorkspaceSnapshot,
+    WorkspaceViewKey, read_json_line, write_json_line,
 };
 use crossbeam_channel::unbounded;
+use daemn::{Daemon, Listener, ReadHalf, Stream, User, WriteHalf};
 use lsp_server::{Connection, Message};
 use ra_ap_rust_analyzer::shared_analyzer_registry;
 use serde::Serialize;
@@ -39,114 +40,100 @@ pub struct DaemonStatus {
     client_sessions: usize,
     backend_sessions: Vec<BackendSnapshot>,
     workspaces: Option<usize>,
-    paths: RuntimePaths,
+    endpoint: String,
     hello: Option<Hello>,
     connection_error: Option<String>,
 }
 
-pub fn offline_status(paths: RuntimePaths) -> DaemonStatus {
-    DaemonStatus {
-        running: false,
-        pid: None,
-        started_at_unix_seconds: None,
-        client_sessions: 0,
-        backend_sessions: Vec::new(),
-        workspaces: Some(0),
-        paths,
-        hello: None,
-        connection_error: None,
-    }
+fn endpoint(user: &User) -> String {
+    format!("analyzed.{user}")
 }
 
-pub fn status(paths: RuntimePaths) -> DaemonStatus {
-    match analyzed_ipc::connect_hello(&paths) {
-        Ok(hello) => online_status(paths, hello),
-        Err(error) => DaemonStatus {
-            connection_error: Some(error.to_string()),
-            ..offline_status(paths)
-        },
-    }
-}
-
-pub fn online_status(paths: RuntimePaths, hello: Hello) -> DaemonStatus {
+pub fn status() -> analyzed_ipc::Result<DaemonStatus> {
+    let endpoint = endpoint(&User::current()?);
+    let hello = match daemn::connect(&endpoint)
+        .map_err(IpcError::from)
+        .and_then(hello)
+    {
+        Ok(hello) => hello,
+        Err(error) => {
+            return Ok(DaemonStatus {
+                running: false,
+                pid: None,
+                started_at_unix_seconds: None,
+                client_sessions: 0,
+                backend_sessions: Vec::new(),
+                workspaces: Some(0),
+                endpoint,
+                hello: None,
+                connection_error: Some(error.to_string()),
+            });
+        }
+    };
     let snapshot = hello.state.as_ref();
-
-    DaemonStatus {
+    Ok(DaemonStatus {
         running: true,
         pid: Some(snapshot.map_or(hello.pid, |state| state.pid)),
         started_at_unix_seconds: snapshot.map(|state| state.started_at_unix_seconds),
         client_sessions: snapshot.map_or(0, |state| state.client_sessions),
         backend_sessions: snapshot.map_or_else(Vec::new, |state| state.backend_sessions.clone()),
         workspaces: snapshot.and_then(|state| state.workspaces),
-        paths,
+        endpoint,
         hello: Some(hello),
         connection_error: None,
+    })
+}
+
+fn hello(stream: Stream) -> analyzed_ipc::Result<Hello> {
+    write_json_line(&mut &stream, &DaemonRequest::Hello)?;
+    match read_json_line(&mut BufReader::new(&stream))? {
+        DaemonResponse::Hello(hello) => Ok(hello),
+        response => Err(IpcError::Protocol(format!(
+            "unexpected daemon response: {response:?}"
+        ))),
     }
 }
 
-pub fn stop(paths: RuntimePaths) -> analyzed_ipc::Result<Stop> {
-    analyzed_ipc::request_stop(&paths)
+pub fn stop() -> analyzed_ipc::Result<Stop> {
+    let stream = daemn::connect(&endpoint(&User::current()?))?;
+    write_json_line(&mut &stream, &DaemonRequest::Stop)?;
+    let mut reader = BufReader::new(&stream);
+    match read_json_line(&mut reader)? {
+        DaemonResponse::Stop(stop) => {
+            io::copy(&mut reader, &mut io::sink())?;
+            Ok(stop)
+        }
+        response => Err(IpcError::Protocol(format!(
+            "unexpected daemon response: {response:?}"
+        ))),
+    }
 }
 
 pub fn connect_lsp_session(
-    paths: RuntimePaths,
     log_file: Option<PathBuf>,
-) -> anyhow::Result<IpcStream> {
-    ensure_daemon(paths.clone(), log_file)?;
-    Ok(analyzed_ipc::connect_lsp_session(&paths)?)
+) -> anyhow::Result<(BufReader<ReadHalf>, WriteHalf)> {
+    let (reader, mut writer) = activate(log_file)?.split();
+    let mut reader = BufReader::new(reader);
+    write_json_line(&mut writer, &DaemonRequest::Lsp)?;
+    match read_json_line(&mut reader)? {
+        DaemonResponse::Lsp(session) if session.accepted => Ok((reader, writer)),
+        response => anyhow::bail!("unexpected daemon response: {response:?}"),
+    }
 }
 
-pub fn ensure_daemon(paths: RuntimePaths, log_file: Option<PathBuf>) -> anyhow::Result<Hello> {
-    if let Ok(hello) = analyzed_ipc::connect_hello(&paths) {
-        return Ok(hello);
-    }
+pub fn ensure_daemon() -> anyhow::Result<Hello> {
+    Ok(hello(activate(None)?)?)
+}
 
-    let _lock = StartupLock::acquire(&paths)?;
-
-    if let Ok(hello) = analyzed_ipc::connect_hello(&paths) {
-        return Ok(hello);
-    }
-
-    let mut command = Command::new(env::current_exe()?);
-    command
-        .arg("daemon")
-        .arg("--foreground")
-        .arg("--startup-lock-owned")
-        .current_dir(daemon_working_directory()?)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+fn activate(log_file: Option<PathBuf>) -> anyhow::Result<Stream> {
+    let name = endpoint(&User::current()?);
+    let mut daemon = Daemon::new(env::current_exe()?)
+        .args(["daemon", "--foreground"])
+        .current_dir(daemon_working_directory()?);
     if let Some(path) = env::var("RA_LOG_FILE").ok().map(PathBuf::from).or(log_file) {
-        command.env("RA_LOG_FILE", std::path::absolute(path)?);
+        daemon = daemon.env("RA_LOG_FILE", std::path::absolute(path)?);
     }
-
-    let mut child = spawn_daemon_command(command)?;
-    let mut child_exited = false;
-    let start = Instant::now();
-    let mut delay = Duration::from_millis(10);
-
-    while start.elapsed() < Duration::from_secs(5) {
-        if let Ok(hello) = analyzed_ipc::connect_hello(&paths) {
-            return Ok(hello);
-        }
-
-        if !child_exited && let Some(status) = child.try_wait()? {
-            if !status.success() {
-                anyhow::bail!("daemon exited before accepting connections: {status}");
-            }
-
-            child_exited = true;
-        }
-
-        thread::sleep(delay);
-        delay = delay.saturating_mul(2).min(Duration::from_millis(100));
-    }
-
-    if child_exited {
-        anyhow::bail!("daemon exited before accepting connections")
-    } else {
-        anyhow::bail!("daemon did not accept connections before the startup timeout")
-    }
+    Ok(daemn::activate(&name, daemon)?)
 }
 
 #[cfg(unix)]
@@ -161,125 +148,76 @@ fn daemon_working_directory() -> anyhow::Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("SystemRoot is not set"))
 }
 
-#[cfg(unix)]
-fn spawn_daemon_command(mut command: Command) -> io::Result<Child> {
-    use std::os::unix::process::CommandExt;
-
-    unsafe extern "C" {
-        fn setsid() -> i32;
-    }
-
-    unsafe {
-        command.pre_exec(|| {
-            if setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-
-            Ok(())
-        });
-    }
-
-    command.spawn()
-}
-
-#[cfg(windows)]
-fn spawn_daemon_command(mut command: Command) -> io::Result<Child> {
-    use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
-
-    command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | breakaway_flag());
-    command.spawn()
-}
-
-// Editors commonly place LSP servers in a kill-on-close job object. The
-// daemon outlives any single editor, so it must break away when the job
-// permits it. Whether breakaway is possible is decided by querying the job
-// up front; silent breakaway needs no flag, and a job that forbids breakaway
-// would reject the flag at spawn time.
-#[cfg(windows)]
-fn breakaway_flag() -> u32 {
-    use std::ptr;
-
-    use windows_sys::Win32::System::{
-        JobObjects::{
-            IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectExtendedLimitInformation, QueryInformationJobObject,
-        },
-        Threading::{CREATE_BREAKAWAY_FROM_JOB, GetCurrentProcess},
-    };
-
-    unsafe {
-        let mut in_job = 0;
-        if IsProcessInJob(GetCurrentProcess(), ptr::null_mut(), &mut in_job) == 0 || in_job == 0 {
-            return 0;
+pub fn run_foreground() -> anyhow::Result<()> {
+    let user = User::current()?;
+    let state = Arc::new(ServiceState::new(daemn::listen(&endpoint(&user))?));
+    for stream in state.listener.incoming() {
+        let stream = stream?;
+        if !stream.peer_user().is_ok_and(|peer| peer == user) {
+            continue;
         }
-
-        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        let queried = QueryInformationJobObject(
-            ptr::null_mut(),
-            JobObjectExtendedLimitInformation,
-            (&raw mut info).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            ptr::null_mut(),
-        );
-        if queried != 0
-            && info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0
-        {
-            CREATE_BREAKAWAY_FROM_JOB
-        } else {
-            0
-        }
-    }
-}
-
-pub fn run_foreground(paths: RuntimePaths, startup_lock_owned: bool) -> anyhow::Result<()> {
-    let state = ServiceState::load();
-    let mut listener = {
-        let _lock = (!startup_lock_owned)
-            .then(|| StartupLock::acquire(&paths))
-            .transpose()?;
-        if !startup_lock_owned && let Ok(hello) = analyzed_ipc::connect_hello(&paths) {
-            anyhow::bail!("daemon is already running with pid {}", hello.pid);
-        }
-        bind_listener(&paths)?
-    };
-
-    loop {
-        let stream = accept_client(&mut listener)?;
+        let stream = Arc::new(stream);
+        let id = state.next_connection_id.fetch_add(1, Ordering::Relaxed);
+        state
+            .connections
+            .lock()
+            .unwrap()
+            .active
+            .insert(id, Arc::clone(&stream));
         let state = Arc::clone(&state);
         stdx::thread::Builder::new(stdx::thread::ThreadIntent::LatencySensitive, "LspServer")
             .allow_leak(true)
             .spawn(move || {
-                state.client_sessions.fetch_add(1, Ordering::SeqCst);
-                let session_id = state.next_session_id.fetch_add(1, Ordering::SeqCst);
-                let result = handle_client(stream, state.clone(), session_id);
-                state.client_sessions.fetch_sub(1, Ordering::SeqCst);
-
-                if let Err(error) = result {
+                if let Err(error) = handle_client(&stream, &state, id) {
                     eprintln!("{error}");
                 }
+                state.connections.lock().unwrap().active.remove(&id);
             })
             .expect("failed to spawn LSP session");
     }
+    let Connections { active, stop } = std::mem::take(&mut *state.connections.lock().unwrap());
+    for stream in active.into_values() {
+        let _ = stream.shutdown();
+    }
+    if let Some(stream) = stop {
+        write_json_line(
+            &mut &*stream,
+            &DaemonResponse::Stop(Stop {
+                accepted: true,
+                pid: state.pid,
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Connections {
+    active: BTreeMap<usize, Arc<Stream>>,
+    stop: Option<Arc<Stream>>,
 }
 
 struct ServiceState {
     pid: u32,
     started_at_unix_seconds: u64,
     client_sessions: AtomicUsize,
-    next_session_id: AtomicUsize,
+    next_connection_id: AtomicUsize,
+    listener: Listener,
+    connections: Mutex<Connections>,
 }
 
 impl ServiceState {
-    fn load() -> Arc<Self> {
-        Arc::new(Self {
+    fn new(listener: Listener) -> Self {
+        Self {
             pid: process::id(),
             started_at_unix_seconds: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_secs()),
             client_sessions: AtomicUsize::new(0),
-            next_session_id: AtomicUsize::new(1),
-        })
+            next_connection_id: AtomicUsize::new(1),
+            listener,
+            connections: Mutex::default(),
+        }
     }
 
     fn snapshot(&self) -> DaemonSnapshot {
@@ -298,27 +236,19 @@ impl ServiceState {
         DaemonSnapshot {
             pid: self.pid,
             started_at_unix_seconds: self.started_at_unix_seconds,
-            client_sessions: self
-                .client_sessions
-                .load(Ordering::SeqCst)
-                .saturating_sub(1),
+            client_sessions: self.client_sessions.load(Ordering::SeqCst),
             backend_sessions,
             workspaces,
         }
     }
 }
 
-fn handle_client(
-    mut stream: IpcStream,
-    state: Arc<ServiceState>,
-    session_id: usize,
-) -> analyzed_ipc::Result<()> {
-    let request: DaemonRequest = read_json_line(&mut stream)?;
-
-    match request {
+fn handle_client(stream: &Stream, state: &ServiceState, id: usize) -> analyzed_ipc::Result<()> {
+    let mut reader = BufReader::new(stream);
+    match read_json_line(&mut reader)? {
         DaemonRequest::Hello => {
             write_json_line(
-                &mut stream,
+                &mut &*stream,
                 &DaemonResponse::Hello(Hello::with_state(
                     state.snapshot(),
                     ra_ap_rust_analyzer::RUST_ANALYZER_VERSION.to_owned(),
@@ -327,67 +257,30 @@ fn handle_client(
         }
         DaemonRequest::Lsp => {
             write_json_line(
-                &mut stream,
+                &mut &*stream,
                 &DaemonResponse::Lsp(LspSession {
                     accepted: true,
                     pid: state.pid,
                 }),
             )?;
-            handle_lsp_session(stream.try_clone()?, state, session_id).map_err(|error| {
-                analyzed_ipc::IpcError::Protocol(format!("lsp session failed: {error}"))
-            })?;
-            stream.write_all(&[LSP_SESSION_FINISHED])?;
+            state.client_sessions.fetch_add(1, Ordering::SeqCst);
+            let result = handle_lsp_session(reader, stream);
+            state.client_sessions.fetch_sub(1, Ordering::SeqCst);
+            result.map_err(|error| IpcError::Protocol(format!("lsp session failed: {error}")))?;
+            (&*stream).write_all(&[LSP_SESSION_FINISHED])?;
         }
         DaemonRequest::Stop => {
-            write_json_line(
-                &mut stream,
-                &DaemonResponse::Stop(Stop {
-                    accepted: true,
-                    pid: state.pid,
-                }),
-            )?;
-            process::exit(0);
+            let mut connections = state.connections.lock().unwrap();
+            if connections.stop.is_none() {
+                state.listener.shutdown()?;
+                connections.stop = connections.active.remove(&id);
+            }
         }
     }
-
     Ok(())
 }
 
-struct LspStreamThreads {
-    reader: JoinHandle<anyhow::Result<()>>,
-    writer: JoinHandle<anyhow::Result<()>>,
-}
-
-impl LspStreamThreads {
-    fn join(self) -> anyhow::Result<()> {
-        match (self.reader.join(), self.writer.join()) {
-            (Ok(Ok(())), Ok(Ok(()))) => Ok(()),
-            (Ok(Err(reader)), Ok(Err(writer))) => anyhow::bail!("{reader}\n{writer}"),
-            (Ok(Err(error)), _) | (_, Ok(Err(error))) => Err(error),
-            (Err(_), _) | (_, Err(_)) => anyhow::bail!("lsp stream thread panicked"),
-        }
-    }
-}
-
-fn handle_lsp_session(
-    stream: IpcStream,
-    _state: Arc<ServiceState>,
-    _session_id: usize,
-) -> anyhow::Result<()> {
-    let (connection, threads) = lsp_stream_connection(stream)?;
-    let result = ra_ap_rust_analyzer::run_shared_rust_analyzer_lsp_session(connection);
-    let join_result = threads.join();
-
-    match (result, join_result) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(session), Err(threads)) => anyhow::bail!("{session}\n{threads}"),
-        (Err(error), _) | (_, Err(error)) => Err(error),
-    }
-}
-
-fn lsp_stream_connection(stream: IpcStream) -> anyhow::Result<(Connection, LspStreamThreads)> {
-    let reader_stream = stream.try_clone()?;
-    let mut reader = BufReader::new(reader_stream);
+fn handle_lsp_session(mut reader: impl BufRead + Send, stream: &Stream) -> anyhow::Result<()> {
     let initialize = Message::read(&mut reader)?.ok_or_else(|| {
         anyhow::anyhow!("lsp client disconnected before sending initialize request")
     })?;
@@ -396,35 +289,40 @@ fn lsp_stream_connection(stream: IpcStream) -> anyhow::Result<(Connection, LspSt
     let (reader_sender, reader_receiver) = unbounded::<Message>();
     reader_sender.send(initialize)?;
 
-    let reader = thread::spawn(move || {
-        while let Some(message) = Message::read(&mut reader)? {
-            let exit = matches!(&message, Message::Notification(notification) if notification.method == "exit");
-            if reader_sender.send(message).is_err() {
-                break;
+    thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            while let Some(message) = Message::read(&mut reader)? {
+                let exit = matches!(&message, Message::Notification(notification) if notification.method == "exit");
+                if reader_sender.send(message).is_err() || exit {
+                    break;
+                }
             }
-            if exit {
-                break;
+            Ok::<_, io::Error>(())
+        });
+        let writer = scope.spawn(move || {
+            let mut writer = stream;
+            for message in writer_receiver {
+                if let Err(error) = message.write(&mut writer) {
+                    let _ = stream.shutdown();
+                    return Err(error);
+                }
             }
-        }
-
-        Ok(())
-    });
-    let writer = thread::spawn(move || {
-        let mut writer = stream;
-        for message in writer_receiver {
-            message.write(&mut writer)?;
-        }
-
-        Ok(())
-    });
-
-    Ok((
-        Connection {
+            Ok(())
+        });
+        let result = ra_ap_rust_analyzer::run_shared_rust_analyzer_lsp_session(Connection {
             sender: writer_sender,
             receiver: reader_receiver,
-        },
-        LspStreamThreads { reader, writer },
-    ))
+        });
+        if result.is_err() {
+            let _ = stream.shutdown();
+        }
+        match (result, reader.join(), writer.join()) {
+            (Ok(()), Ok(Ok(())), Ok(Ok(()))) => Ok(()),
+            (Err(error), _, _) => Err(error),
+            (_, Ok(Err(error)), _) | (_, _, Ok(Err(error))) => Err(error.into()),
+            _ => anyhow::bail!("lsp stream thread panicked"),
+        }
+    })
 }
 
 fn validate_initialize(message: &Message) -> anyhow::Result<()> {

@@ -16,10 +16,4 @@ lsp-server.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 stdx = { version = "=0.0.370", package = "ra_ap_stdx" }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_System_JobObjects",
-    "Win32_System_Threading",
-] }
+daemn = "0.2.0"

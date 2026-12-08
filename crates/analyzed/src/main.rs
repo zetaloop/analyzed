@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-use analyzed_ipc::{LSP_SESSION_FINISHED, RuntimePaths};
+use analyzed_ipc::LSP_SESSION_FINISHED;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use ra_ap_rust_analyzer::{cli::flags, driver};
 
@@ -28,8 +28,6 @@ enum Command {
         /// Run the daemon in the current process instead of spawning it in the background
         #[arg(long)]
         foreground: bool,
-        #[arg(long, hide = true)]
-        startup_lock_owned: bool,
     },
     /// Print daemon and active session state as JSON
     Status,
@@ -63,16 +61,11 @@ fn main() -> anyhow::Result<ExitCode> {
 
     match cli.command {
         Some(Command::Status) => print_status()?,
-        Some(Command::Daemon {
-            foreground,
-            startup_lock_owned,
-        }) => {
-            run_daemon(foreground, startup_lock_owned)?;
-        }
+        Some(Command::Daemon { foreground }) => run_daemon(foreground)?,
         Some(Command::Stop) => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&analyzed_daemon::stop(RuntimePaths::discover()?)?)?
+                serde_json::to_string_pretty(&analyzed_daemon::stop()?)?
             );
         }
         None => unreachable!("an analyzed command was selected"),
@@ -91,9 +84,7 @@ fn run_upstream_cli(args: Vec<OsString>) -> anyhow::Result<ExitCode> {
 }
 
 fn run_stdio(log_file: Option<PathBuf>) -> anyhow::Result<()> {
-    let paths = RuntimePaths::discover()?;
-    let mut daemon_reader = analyzed_daemon::connect_lsp_session(paths, log_file)?;
-    let mut daemon_writer = daemon_reader.try_clone()?;
+    let (mut daemon_reader, mut daemon_writer) = analyzed_daemon::connect_lsp_session(log_file)?;
     _ = thread::spawn(move || {
         let stdin = io::stdin();
         let mut stdin = stdin.lock();
@@ -163,24 +154,22 @@ fn forward_lsp_frame(reader: &mut impl BufRead, writer: &mut impl Write) -> anyh
 fn print_status() -> anyhow::Result<()> {
     println!(
         "{}",
-        serde_json::to_string_pretty(&analyzed_daemon::status(RuntimePaths::discover()?))?
+        serde_json::to_string_pretty(&analyzed_daemon::status()?)?
     );
 
     Ok(())
 }
 
-fn run_daemon(foreground: bool, startup_lock_owned: bool) -> anyhow::Result<()> {
-    let paths = RuntimePaths::discover()?;
-
+fn run_daemon(foreground: bool) -> anyhow::Result<()> {
     if foreground {
         if let Err(error) = driver::setup_logging(None) {
             eprintln!("Failed to setup logging: {error:#}");
         }
-        analyzed_daemon::run_foreground(paths, startup_lock_owned)?;
+        analyzed_daemon::run_foreground()?;
     } else {
         println!(
             "{}",
-            serde_json::to_string_pretty(&analyzed_daemon::ensure_daemon(paths, None)?)?
+            serde_json::to_string_pretty(&analyzed_daemon::ensure_daemon()?)?
         );
     }
 
