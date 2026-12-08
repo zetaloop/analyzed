@@ -23,7 +23,6 @@ dependencies = [
  "analyzed-ra",
  "anyhow",
  "clap",
- "ra_ap_project_model",
  "serde_json",
 ]
 

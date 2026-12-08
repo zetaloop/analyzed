@@ -942,9 +942,30 @@ fn patch_task_pool_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_driver_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
-    for name in ["main", "setup_logging", "wait_for_debugger"] {
+    for name in ["main", "setup_logging"] {
         source.select(item(name))?.set_visibility("pub")?;
     }
+    let dispatch = item("actual_main");
+    source
+        .select(dispatch.clone().call("with_extra_thread"))?
+        .extract("fn start_server() -> anyhow::Result<()>", &[])?;
+    source
+        .select(dispatch.clone().call("start_server"))?
+        .set_value("start()")?;
+    source
+        .select(
+            dispatch
+                .clone()
+                .body()
+                .region(root().binding("flags").after(), root().end()),
+        )?
+        .retain()?;
+    source.select(dispatch)?.set_signature(
+        "pub fn run(flags: flags::RustAnalyzer, start: fn() -> anyhow::Result<()>) -> anyhow::Result<ExitCode>",
+    )?;
+    source
+        .select(item("main").call("actual_main"))?
+        .set_value("run(flags::RustAnalyzer::from_env_or_exit(), start_server)")?;
     source
         .select(root())?
         .add_use("use crate as rust_analyzer;")?;

@@ -8,7 +8,7 @@ use std::{
 
 use analyzed_ipc::{LSP_SESSION_FINISHED, RuntimePaths};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use ra_ap_rust_analyzer::{cli::flags, config::Config, driver};
+use ra_ap_rust_analyzer::{cli::flags, driver};
 
 #[derive(Debug, Parser)]
 #[command(about = "Rust analysis daemon")]
@@ -68,48 +68,7 @@ fn run_upstream_cli(args: Vec<OsString>) -> anyhow::Result<ExitCode> {
         Err(err) => err.exit(),
     };
 
-    #[cfg(debug_assertions)]
-    if flags.wait_dbg || env::var("RA_WAIT_DBG").is_ok() {
-        driver::wait_for_debugger();
-    }
-
-    if let Err(e) = driver::setup_logging(flags.log_file.clone()) {
-        eprintln!("Failed to setup logging: {e:#}");
-    }
-
-    let verbosity = flags.verbosity();
-
-    match flags.subcommand {
-        flags::RustAnalyzerCmd::LspServer(cmd) => 'lsp_server: {
-            if cmd.print_config_schema {
-                println!("{:#}", Config::json_schema());
-                break 'lsp_server;
-            }
-            if cmd.version {
-                println!("rust-analyzer {}", ra_ap_rust_analyzer::version());
-                break 'lsp_server;
-            }
-            run_stdio()?;
-        }
-        flags::RustAnalyzerCmd::Parse(cmd) => cmd.run()?,
-        flags::RustAnalyzerCmd::Symbols(cmd) => cmd.run()?,
-        flags::RustAnalyzerCmd::Highlight(cmd) => cmd.run()?,
-        flags::RustAnalyzerCmd::AnalysisStats(cmd) => cmd.run(verbosity)?,
-        flags::RustAnalyzerCmd::Diagnostics(cmd) => cmd.run(verbosity)?,
-        flags::RustAnalyzerCmd::UnresolvedReferences(cmd) => cmd.run()?,
-        flags::RustAnalyzerCmd::Ssr(cmd) => cmd.run()?,
-        flags::RustAnalyzerCmd::Search(cmd) => cmd.run()?,
-        flags::RustAnalyzerCmd::Lsif(cmd) => cmd.run(
-            &mut std::io::stdout(),
-            Some(project_model::RustLibSource::Discover),
-        )?,
-        flags::RustAnalyzerCmd::Scip(cmd) => cmd.run()?,
-        flags::RustAnalyzerCmd::RunTests(cmd) => cmd.run()?,
-        flags::RustAnalyzerCmd::RustcTests(cmd) => cmd.run()?,
-        flags::RustAnalyzerCmd::PrimeCaches(cmd) => cmd.run()?,
-    }
-
-    Ok(ExitCode::SUCCESS)
+    driver::run(flags, run_stdio)
 }
 
 fn run_stdio() -> anyhow::Result<()> {
