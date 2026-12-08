@@ -21,6 +21,7 @@ pub(super) struct ActiveSessionOverlay {
 
 struct OverlayGraph {
     graph: CrateGraphBuilder,
+    proc_macros: ProcMacrosBuilder,
     overlays: BTreeMap<(u64, ide::Crate), CrateBuilderId>,
 }
 
@@ -507,6 +508,7 @@ impl SharedWorld {
         let mut change = ChangeWithProcMacros::default();
         let graph = self.overlay_crate_graph()?;
         change.set_crate_graph(graph.graph);
+        change.set_proc_macros(graph.proc_macros);
         self.apply_source_roots(source_roots);
         let db = self.host.raw_database_mut();
         for &(_, file_id) in &removed {
@@ -693,8 +695,17 @@ impl SharedWorld {
         }
 
         graph.shrink_to_fit();
+        let proc_macros = ProcMacrosBuilder::remap(
+            db,
+            base_builders.into_iter().chain(
+                overlay_builders
+                    .iter()
+                    .map(|(&(_, base), &builder)| (base, builder)),
+            ),
+        );
         Ok(OverlayGraph {
             graph,
+            proc_macros,
             overlays: overlay_builders,
         })
     }

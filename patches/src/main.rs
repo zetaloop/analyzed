@@ -68,13 +68,20 @@ fn main() -> Result<()> {
                         .mount_module("mod visibility", "test_visibility.rs")
                 })?
             }
-            "analyzed-ra-hir-expand" => sources.edit("src/change.rs", |source| {
-                let apply = item("ChangeWithProcMacros::apply");
-                source
-                    .select(apply.clone())?
-                    .set_return_type("Option<base_db::CratesIdMap>")?;
-                source.select(apply.if_expr())?.wrap("{ _; crates_id_map }")
-            })?,
+            "analyzed-ra-hir-expand" => {
+                sources.edit("src/change.rs", |source| {
+                    let apply = item("ChangeWithProcMacros::apply");
+                    source
+                        .select(apply.clone())?
+                        .set_return_type("Option<base_db::CratesIdMap>")?;
+                    source.select(apply.if_expr())?.wrap("{ _; crates_id_map }")
+                })?;
+                sources.edit("src/proc_macro.rs", |source| {
+                    source
+                        .select(r#override::root())?
+                        .mount_module("mod remap", "remap.rs")
+                })?;
+            }
             "analyzed-ra" => ra::patch(&mut sources)?,
             "analyzed-ra-ide" => ide::patch(&mut sources)?,
             "analyzed-ra-ide-db" => ide_db::patch(&mut sources)?,
