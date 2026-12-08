@@ -17,4 +17,4 @@ toml = { version = "1.2", features = ["preserve_order"] }
 ureq = "3.4.2"
 
 [target.'cfg(any())'.dependencies]
-ra_ap_rust-analyzer = "=0.0.370"
+ra_ap_rust-analyzer = { version = "=0.0.370", features = ["dhat"] }

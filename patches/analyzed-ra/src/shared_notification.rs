@@ -50,16 +50,10 @@ pub(crate) fn handle_did_save_text_document(
     crate::handlers::notification::_handle_did_save_text_document(state, params)
 }
 
-pub(crate) fn run_flycheck(state: &mut GlobalState, vfs_path: VfsPath) -> bool {
-    let _p = tracing::info_span!("run_flycheck").entered();
-    let base = state.shared.base_vfs_path_to_file_id(&vfs_path);
-    let visible = state.shared.vfs_path_to_file_id(&vfs_path);
-    if let (Ok(Some(_)), Ok(Some(file_id))) = (base, visible) {
-        let world = state.pending_snapshot();
-        crate::handlers::notification::spawn_flycheck(state, world, vfs_path, file_id);
-        true
-    } else {
-        false
+impl crate::shared_analyzer::SharedAnalyzerRuntime {
+    pub(crate) fn flycheck_file(&self, path: &VfsPath) -> Option<ide::FileId> {
+        self.base_vfs_path_to_file_id(path).ok().flatten()?;
+        self.vfs_path_to_file_id(path).ok().flatten()
     }
 }
 

@@ -571,11 +571,20 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
     let profile = item("run")
         .if_expr()
         .has(root().condition().call("dhat_output_file"));
-    let builder = source.select(profile.clone().call("build"))?.text();
-    let condition = source.select(profile.clone().condition())?.text();
-    source.select(profile)?.set_value(&format!(
-        "if {condition} {{ crate::DHAT_PROFILER.lock().unwrap().get_or_insert_with(|| ({builder}, dhat_output_file)); }}"
-    ))?;
+    source.select(profile.clone().call("build"))?.extract(
+        "pub(super) fn start_profiler(dhat_output_file: &paths::AbsPathBuf) -> dhat::Profiler",
+        &["&dhat_output_file"],
+    )?;
+    source
+        .select(
+            item("start_profiler")
+                .call("file_name")
+                .argument("file_name"),
+        )?
+        .set_value("dhat_output_file")?;
+    source
+        .select(profile)?
+        .set_value("session::initialize_profiler(config.dhat_output_file())")?;
     source.select(item("Event"))?.set_visibility("pub(crate)")?;
     for variant in [
         "SharedReloadReady(crate::shared_analyzer::SharedAnalyzerOperationToken)",
@@ -1009,21 +1018,21 @@ fn patch_notification_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
         )?
         .set_value("crate::shared_notification::clear_native_diagnostics_for_closed_file(state, path.clone())")?;
     let flycheck = item("run_flycheck");
-    let file = flycheck
-        .clone()
-        .if_expr()
-        .has(root().condition().pattern("FileExcluded::No"));
-    let scheduling = source
-        .select(file.region(
-            root().binding("invocation_strategy").before(),
-            root().call("spawn_with_sender").after(),
-        ))?
-        .text();
     source
-        .select(flycheck.clone().body())?
-        .set_value(&format!("{{{scheduling}}}"))?;
-    source.select(flycheck)?.set_signature("pub(crate) fn spawn_flycheck(state: &mut GlobalState, world: crate::shared_global_state::PendingGlobalStateSnapshot, vfs_path: VfsPath, file_id: ide::FileId)")?;
-    let spawn = item("spawn_flycheck");
+        .select(flycheck.clone().binding("file_id").value())?
+        .set_value("state.shared.flycheck_file(&vfs_path)")?;
+    source
+        .select(
+            flycheck
+                .clone()
+                .pattern("Some")
+                .has(root().pattern("FileExcluded::No")),
+        )?
+        .set_binding("Some(file_id)")?;
+    source
+        .select(flycheck.clone().call("snapshot"))?
+        .redirect("pending_snapshot")?;
+    let spawn = flycheck;
     for (variant, helper) in [
         ("InvocationStrategy::Once", "activate_flycheck"),
         (
@@ -1041,9 +1050,6 @@ fn patch_notification_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
             .select(callback)?
             .wrap(&format!("crate::shared_notification::{helper}(world, _)"))?;
     }
-    source
-        .select(root())?
-        .add_use("use crate::shared_notification::run_flycheck;")?;
     source
         .select(item("handle_did_save_text_document"))?
         .rename("_handle_did_save_text_document")?;

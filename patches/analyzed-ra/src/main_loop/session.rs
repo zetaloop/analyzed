@@ -630,3 +630,13 @@ pub(super) fn initialize_rayon() {
             .build_global();
     });
 }
+
+#[cfg(feature = "dhat")]
+pub(super) fn initialize_profiler(path: Option<paths::AbsPathBuf>) {
+    if let Some(path) = path {
+        crate::DHAT_PROFILER
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| (super::start_profiler(&path), path));
+    }
+}
