@@ -201,9 +201,10 @@ impl GlobalState {
                 .ok()
                 .is_some_and(|(key, _)| self.shared.take_workspace_update(key));
         let current_shared = self.shared.downgrade();
-        self.task_pool
-            .handle
-            .spawn_with_sender(ThreadIntent::Worker, move |sender| {
+        let sender = self.task_pool.handle.sender.clone();
+        stdx::thread::Builder::new(ThreadIntent::Worker, "WorkspaceLoader")
+            .allow_leak(true)
+            .spawn(move || {
                 if sender
                     .send(Task::FetchWorkspace(ProjectWorkspaceProgress::Begin))
                     .is_err()
@@ -261,7 +262,8 @@ impl GlobalState {
                 _ = sender.send(Task::FetchWorkspace(ProjectWorkspaceProgress::End(
                     response,
                 )));
-            });
+            })
+            .expect("failed to spawn workspace loader");
     }
 
     fn advance_reload(&mut self) {

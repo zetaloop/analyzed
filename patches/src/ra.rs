@@ -429,6 +429,17 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
         .select(item("GlobalState::new").record("GlobalState"))?
         .add_field("changed_paths: Vec::new()")?;
     let constructor = item("GlobalState::new");
+    for (name, formatting) in [("task_pool", "false"), ("fmt_pool", "true")] {
+        source
+            .select(
+                constructor
+                    .clone()
+                    .binding(name)
+                    .value()
+                    .call("TaskPool::new_with_threads"),
+            )?
+            .add_argument(formatting)?;
+    }
     source
         .select(item("GlobalState").field("loader"))?
         .set_type("crate::shared_analyzer::LoaderHandle")?;
@@ -1043,6 +1054,23 @@ fn patch_notification_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
 }
 
 fn patch_task_pool_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(root())?
+        .mount_module("mod workers", "task_pool/workers.rs")?;
+    source.select(root().import("Pool"))?.remove()?;
+    source
+        .select(item("TaskPool").field("pool"))?
+        .set_type("workers::Workers")?;
+    let new = item("new_with_threads");
+    source
+        .select(new.clone())?
+        .add_parameter("formatting: bool")?;
+    source
+        .select(new.clone().call("Pool::new"))?
+        .add_argument("formatting")?;
+    source
+        .select(new.call("Pool::new"))?
+        .redirect("workers::Workers::new")?;
     source
         .select(item("TaskPool").field("sender"))?
         .set_visibility("pub(crate)")?;
