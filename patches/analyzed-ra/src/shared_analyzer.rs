@@ -246,30 +246,11 @@ impl SharedWorldAccess {
         }
     }
 
-    fn write(self: &Arc<Self>, owner: Option<u64>) -> SharedAnalyzerWritePermit {
-        let mut state = self
-            .state
-            .lock()
-            .expect("shared world access mutex poisoned");
-        *state.pending_writers.entry(owner).or_default() += 1;
-        while state.write_is_blocked(owner) {
-            state = self
-                .ready
-                .wait(state)
-                .expect("shared world access mutex poisoned");
-        }
-        SharedAnalyzerWritePermit {
-            access: Arc::clone(self),
-            owner,
-        }
-    }
-
-    fn write_files(
+    fn write(
         self: &Arc<Self>,
-        session_id: u64,
-        cancel: impl FnOnce(),
+        world: &Mutex<SharedWorld>,
+        owner: Option<u64>,
     ) -> SharedAnalyzerWritePermit {
-        let owner = Some(session_id);
         let mut state = self
             .state
             .lock()
@@ -289,15 +270,19 @@ impl SharedWorldAccess {
         let has_foreign_readers = state
             .readers
             .iter()
-            .any(|(&reader, &count)| reader != session_id && count > 0);
+            .any(|(&reader, &count)| Some(reader) != owner && count > 0);
         for (&session, epoch) in &mut state.foreign_epochs {
-            if session != session_id {
+            if Some(session) != owner {
                 *epoch += 1;
             }
         }
         if has_foreign_readers {
             drop(state);
-            cancel();
+            world
+                .lock()
+                .expect("shared world mutex poisoned")
+                .host
+                .trigger_cancellation();
             state = self
                 .state
                 .lock()
@@ -939,7 +924,7 @@ impl SharedAnalyzerRegistry {
         {
             return Ok(index);
         }
-        let _write = access.write(Some(0));
+        let _write = access.write(world, None);
         let mut world = world
             .lock()
             .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?;
@@ -959,7 +944,7 @@ impl SharedAnalyzerRegistry {
         reload_keys: &[ProcMacroSpawnKey],
         config: &SharedAnalyzerConfig,
     ) -> anyhow::Result<Vec<usize>> {
-        let _write = access.write(Some(0));
+        let _write = access.write(world, None);
         let mut world = world
             .lock()
             .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?;
@@ -1890,13 +1875,7 @@ impl Drop for SharedAnalyzerRuntimeSession {
             true
         });
         if !removed {
-            let _write = self.access.write_files(self.id, || {
-                self.world
-                    .lock()
-                    .expect("shared world mutex poisoned")
-                    .host
-                    .trigger_cancellation();
-            });
+            let _write = self.access.write(&self.world, Some(self.id));
             if let Ok(mut world) = self.world.lock()
                 && world.unregister_session(self.id)
             {
@@ -2644,7 +2623,7 @@ impl SharedAnalyzerRuntime {
         operation: &SharedAnalyzerOperationToken,
     ) -> anyhow::Result<bool> {
         self.commit_operation(operation, || {
-            let _write = self.session.access.write(None);
+            let _write = self.session.access.write(&self.session.world, None);
             let mut world =
                 self.session.world.lock().map_err(|error| {
                     anyhow::format_err!("shared world mutex is poisoned: {error}")
@@ -2705,7 +2684,7 @@ impl SharedAnalyzerRuntime {
         };
         let mut prepared = snapshot.prepare(config);
         let Some(committed) = self.commit_operation(operation, || {
-            let _write = self.session.access.write(None);
+            let _write = self.session.access.write(&self.session.world, None);
             let mut world =
                 self.session.world.lock().map_err(|error| {
                     anyhow::format_err!("shared world mutex is poisoned: {error}")
@@ -3112,14 +3091,9 @@ impl SharedAnalyzerRuntime {
     }
 
     fn file_writer(&self) -> SharedAnalyzerWritePermit {
-        self.session.access.write_files(self.session_id(), || {
-            self.session
-                .world
-                .lock()
-                .expect("shared world mutex poisoned")
-                .host
-                .trigger_cancellation();
-        })
+        self.session
+            .access
+            .write(&self.session.world, Some(self.session_id()))
     }
 }
 
