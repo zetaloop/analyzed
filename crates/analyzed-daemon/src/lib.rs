@@ -88,12 +88,15 @@ pub fn stop(paths: RuntimePaths) -> analyzed_ipc::Result<Stop> {
     analyzed_ipc::request_stop(&paths)
 }
 
-pub fn connect_lsp_session(paths: RuntimePaths) -> anyhow::Result<IpcStream> {
-    ensure_daemon(paths.clone())?;
+pub fn connect_lsp_session(
+    paths: RuntimePaths,
+    log_file: Option<PathBuf>,
+) -> anyhow::Result<IpcStream> {
+    ensure_daemon(paths.clone(), log_file)?;
     Ok(analyzed_ipc::connect_lsp_session(&paths)?)
 }
 
-pub fn ensure_daemon(paths: RuntimePaths) -> anyhow::Result<Hello> {
+pub fn ensure_daemon(paths: RuntimePaths, log_file: Option<PathBuf>) -> anyhow::Result<Hello> {
     if let Ok(hello) = analyzed_ipc::connect_hello(&paths) {
         return Ok(hello);
     }
@@ -113,6 +116,9 @@ pub fn ensure_daemon(paths: RuntimePaths) -> anyhow::Result<Hello> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(path) = env::var("RA_LOG_FILE").ok().map(PathBuf::from).or(log_file) {
+        command.env("RA_LOG_FILE", std::path::absolute(path)?);
+    }
 
     let mut child = spawn_daemon_command(command)?;
     let mut child_exited = false;

@@ -1127,7 +1127,10 @@ fn patch_driver_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         .extract("fn start_server() -> anyhow::Result<()>", &[])?;
     source
         .select(dispatch.clone().call("start_server"))?
-        .set_value("start()")?;
+        .set_value("start(flags.log_file)")?;
+    source
+        .select(dispatch.clone().if_expr().has(root().condition().call("setup_logging")))?
+        .set_condition("!matches!(&flags.subcommand, flags::RustAnalyzerCmd::LspServer(cmd) if !cmd.print_config_schema && !cmd.version) && let Err(e) = setup_logging(flags.log_file.clone())")?;
     source
         .select(
             dispatch
@@ -1137,7 +1140,19 @@ fn patch_driver_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         )?
         .retain()?;
     source.select(dispatch)?.set_signature(
-        "pub fn run(flags: flags::RustAnalyzer, start: fn() -> anyhow::Result<()>) -> anyhow::Result<ExitCode>",
+        "pub fn run(flags: flags::RustAnalyzer, start: fn(Option<PathBuf>) -> anyhow::Result<()>) -> anyhow::Result<ExitCode>",
+    )?;
+    let start = item("start_server");
+    source
+        .select(start.clone())?
+        .add_parameter("log_file: Option<PathBuf>")?;
+    source.select(start.call("with_extra_thread"))?.wrap(
+        r#"{
+            if let Err(e) = setup_logging(log_file) {
+                eprintln!("Failed to setup logging: {e:#}");
+            }
+            _
+        }"#,
     )?;
     source
         .select(item("main").call("actual_main"))?

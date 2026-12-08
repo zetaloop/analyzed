@@ -2,6 +2,7 @@ use std::{
     env,
     ffi::OsString,
     io::{self, BufRead, Read, Write},
+    path::PathBuf,
     process::{self, ExitCode},
     thread,
 };
@@ -13,7 +14,7 @@ use ra_ap_rust_analyzer::{cli::flags, driver};
 #[derive(Debug, Parser)]
 #[command(
     about = "Drop-in rust-analyzer replacement backed by a shared daemon",
-    after_help = "With no subcommand, starts an LSP session over stdio through the background daemon.\nUpstream rust-analyzer subcommands (such as diagnostics, analysis-stats, scip, and ssr) are forwarded directly."
+    after_help = "With no subcommand, starts an LSP session over stdio through the background daemon.\nUpstream rust-analyzer options and subcommands (such as --log-file, --print-config-schema, diagnostics, analysis-stats, scip, and ssr) are forwarded directly."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -34,8 +35,6 @@ enum Command {
     Status,
     /// Stop the running background daemon
     Stop,
-    #[command(external_subcommand)]
-    Upstream(Vec<OsString>),
 }
 
 fn main() -> anyhow::Result<ExitCode> {
@@ -43,9 +42,23 @@ fn main() -> anyhow::Result<ExitCode> {
         return driver::main();
     }
 
-    let matches = Cli::command()
+    let mut args = env::args_os();
+    let binary = args.next().unwrap_or_else(|| "analyzed".into());
+    let args: Vec<_> = args.collect();
+    let command = Cli::command();
+    if !args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .is_some_and(|arg| {
+            matches!(arg, "-h" | "--help" | "-V" | "--version" | "help")
+                || command.find_subcommand(arg).is_some()
+        })
+    {
+        return run_upstream_cli(args);
+    }
+    let matches = command
         .version(analyzed_daemon::version())
-        .get_matches();
+        .get_matches_from(std::iter::once(binary).chain(args));
     let cli = Cli::from_arg_matches(&matches)?;
 
     match cli.command {
@@ -62,8 +75,7 @@ fn main() -> anyhow::Result<ExitCode> {
                 serde_json::to_string_pretty(&analyzed_daemon::stop(RuntimePaths::discover()?)?)?
             );
         }
-        Some(Command::Upstream(args)) => return run_upstream_cli(args),
-        None => run_stdio()?,
+        None => unreachable!("an analyzed command was selected"),
     }
 
     Ok(ExitCode::SUCCESS)
@@ -78,9 +90,9 @@ fn run_upstream_cli(args: Vec<OsString>) -> anyhow::Result<ExitCode> {
     driver::run(flags, run_stdio)
 }
 
-fn run_stdio() -> anyhow::Result<()> {
+fn run_stdio(log_file: Option<PathBuf>) -> anyhow::Result<()> {
     let paths = RuntimePaths::discover()?;
-    let mut daemon_reader = analyzed_daemon::connect_lsp_session(paths)?;
+    let mut daemon_reader = analyzed_daemon::connect_lsp_session(paths, log_file)?;
     let mut daemon_writer = daemon_reader.try_clone()?;
     _ = thread::spawn(move || {
         let stdin = io::stdin();
@@ -168,7 +180,7 @@ fn run_daemon(foreground: bool, startup_lock_owned: bool) -> anyhow::Result<()> 
     } else {
         println!(
             "{}",
-            serde_json::to_string_pretty(&analyzed_daemon::ensure_daemon(paths)?)?
+            serde_json::to_string_pretty(&analyzed_daemon::ensure_daemon(paths, None)?)?
         );
     }
 
