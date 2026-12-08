@@ -11,7 +11,10 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use ra_ap_rust_analyzer::{cli::flags, driver};
 
 #[derive(Debug, Parser)]
-#[command(about = "Rust analysis daemon")]
+#[command(
+    about = "Drop-in rust-analyzer replacement backed by a shared daemon",
+    after_help = "With no subcommand, starts an LSP session over stdio through the background daemon.\nUpstream rust-analyzer subcommands (such as diagnostics, analysis-stats, scip, and ssr) are forwarded directly."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -19,13 +22,17 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Ensure the background daemon is running, or run it in the foreground
     Daemon {
+        /// Run the daemon in the current process instead of spawning it in the background
         #[arg(long)]
         foreground: bool,
         #[arg(long, hide = true)]
         startup_lock_owned: bool,
     },
+    /// Print daemon and active session state as JSON
     Status,
+    /// Stop the running background daemon
     Stop,
     #[command(external_subcommand)]
     Upstream(Vec<OsString>),

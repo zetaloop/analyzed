@@ -102,6 +102,7 @@ fn main() -> Result<()> {
                 "description".into(),
                 format!("The analyzed build of {}", package.data().name).into(),
             );
+            info.insert("readme".into(), "README.md".into());
             info.insert(
                 "exclude".into(),
                 vec![
@@ -181,6 +182,14 @@ fn main() -> Result<()> {
             }
             Ok(())
         })?;
+        let upstream = &package.data().name;
+        let upstream_version = &package.data().version;
+        fs::write(
+            sources.path("README.md")?,
+            format!(
+                "# {name}\n\nPatched build of [`{upstream}`](https://crates.io/crates/{upstream}) `{upstream_version}` for [analyzed](https://github.com/zetaloop/analyzed).\n\nPublished as an internal dependency of `analyzed`; external projects should depend on `{upstream}` directly.\n"
+            ),
+        )?;
         for file in ["LICENSE-APACHE", "LICENSE-MIT"] {
             if !sources.path(file)?.exists() {
                 fs::copy(patches.join("..").join(file), sources.path(file)?)?;
