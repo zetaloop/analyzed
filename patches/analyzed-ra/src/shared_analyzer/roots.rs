@@ -8,7 +8,11 @@ pub(super) struct WorldRoots {
 }
 
 impl WorldRoots {
-    pub(super) fn configure(&mut self, workspaces: &mut [LoadedWorkspace]) -> Vec<SourceRoot> {
+    pub(super) fn configure(
+        &mut self,
+        workspaces: &mut [LoadedWorkspace],
+        parents_changed: &mut BTreeSet<usize>,
+    ) -> Vec<SourceRoot> {
         self.config = load_cargo::ProjectFolders::from_workspaces(
             workspaces.iter().map(|ws| &ws.workspace),
             &[],
@@ -41,7 +45,7 @@ impl WorldRoots {
         let len = self.slots.iter().map(|id| id.0 as usize).max().unwrap() + 1;
         let mut sets = vec![FileSet::default(); len];
         let mut seen = rustc_hash::FxHashSet::default();
-        for ws in workspaces {
+        for (index, ws) in workspaces.iter_mut().enumerate() {
             let local: FxHashMap<_, _> = ws
                 .input
                 .source_root_config
@@ -52,13 +56,17 @@ impl WorldRoots {
                     Some((SourceRootId(index as u32), *self.prefixes.get(&path)?))
                 })
                 .collect();
-            ws.source_root_parent_map = ws
+            let parents = ws
                 .input
                 .source_root_config
                 .source_root_parent_map()
                 .into_iter()
                 .filter_map(|(kid, parent)| Some((*local.get(&kid)?, *local.get(&parent)?)))
                 .collect();
+            if ws.source_root_parent_map != parents {
+                parents_changed.insert(index);
+                ws.source_root_parent_map = parents;
+            }
             for (id, path) in ws._vfs.iter() {
                 if ws._vfs.exists(id) && seen.insert(id) {
                     sets[self.slot(path).0 as usize].insert(id, path.clone());
