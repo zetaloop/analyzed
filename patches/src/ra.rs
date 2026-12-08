@@ -281,6 +281,41 @@ fn patch_diagnostics_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    let process = item("GlobalState::process_changes");
+    let user = process
+        .clone()
+        .binding("user_config_path")
+        .value()
+        .closure()
+        .body();
+    source.select(user)?.extract(
+        "pub(crate) fn user_config_path() -> Option<AbsPathBuf>",
+        &[],
+    )?;
+    source
+        .select(process.clone().binding("workspace_ratoml_paths").value())?
+        .extract(
+            "pub(crate) fn workspace_ratoml_paths(&self) -> Vec<VfsPath>",
+            &[],
+        )?;
+    let classify = process
+        .if_expr()
+        .has(root().condition().references("source_root.is_library"));
+    for method in ["change_workspace_ratoml", "change_ratoml"] {
+        source
+            .select(
+                classify
+                    .clone()
+                    .call(method)
+                    .has(root().call("file_text"))
+                    .call("Some"),
+            )?
+            .set_value("text")?;
+    }
+    source
+        .select(classify.clone())?
+        .set_condition("!is_library")?;
+    source.select(item("GlobalState::process_changes").if_expr().has(root().condition().references("is_library")))?.extract("pub(crate) fn apply_ratoml(change: &mut ConfigChange, workspace_ratoml_paths: &[VfsPath], vfs_path: VfsPath, source_root_id: SourceRootId, is_library: bool, text: Option<Arc<str>>)", &["&mut change","&workspace_ratoml_paths","vfs_path","source_root_id","source_root.is_library","Some(db.file_text(file_id).text(db).clone())"])?;
     for import in [
         "std::ops::Not",
         "AssertUnwindSafe",
@@ -299,15 +334,11 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
         "trace",
         "ChangeKind",
         "Vfs",
-        "VfsPath",
         "AnchoredPathBuf",
         "LineIndex",
         "url_from_abs_path",
-        "ConfigChange",
-        "RatomlFileKind",
         "priming_scope",
         "reload",
-        "Itertools",
     ] {
         source.select(root().import(import))?.remove()?;
     }
