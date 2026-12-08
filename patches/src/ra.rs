@@ -47,6 +47,19 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
             .set_value("path")
     })?;
     sources.edit("src/diagnostics.rs", patch_diagnostics_source)?;
+    sources.edit("src/flycheck.rs", |source| {
+        source.select(root())?.mount_module("mod process", "flycheck/process.rs")?;
+        source.select(item("CheckMessage"))?.add_attribute("#[derive(Clone)]")?;
+        let parameter="runtime: crate::shared_analyzer::SharedAnalyzerRuntimeWeak";
+        source.select(item("FlycheckHandle::spawn"))?.add_parameter(parameter)?;
+        source.select(item("FlycheckHandle::spawn").call("FlycheckActor::new"))?.add_argument("runtime")?;
+        source.select(item("FlycheckActor::new"))?.add_parameter(parameter)?;
+        source.select(item("FlycheckActor"))?.add_field(parameter)?;
+        source.select(item("FlycheckActor::new").record("FlycheckActor"))?.add_field("runtime")?;
+        source.select(item("FlycheckActor").field("command_handle"))?.set_type("Option<process::Subscription>")?;
+        source.select(item("FlycheckActor::run").call("CommandHandle::spawn"))?.forward("process::Subscription::spawn",&["self.runtime.check_inputs(&self.root, self.config.invocation_strategy() == InvocationStrategy::Once, saved_file.is_some())"])?;
+        Ok(())
+    })?;
     sources.edit("src/global_state.rs", patch_global_state_source)?;
     sources.edit("src/mem_docs.rs", |source| {
         source.select(item("MemDocs::contains"))?.remove()
@@ -767,6 +780,15 @@ fn patch_op_queue_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    for variant in ["Once", "PerWorkspace"] {
+        source
+            .select(
+                item("GlobalState::reload_flycheck")
+                    .arm(&format!("crate::flycheck::InvocationStrategy::{variant}"))
+                    .call("FlycheckHandle::spawn"),
+            )?
+            .add_argument("self.shared.downgrade()")?;
+    }
     let build = item("GlobalState::fetch_build_data");
     source
         .select(build.clone())?

@@ -17,6 +17,28 @@ pub(crate) struct BuildRequest {
     inputs: Vec<Arc<()>>,
 }
 
+impl SharedAnalyzerRuntimeWeak {
+    pub(crate) fn check_inputs(
+        &self,
+        root: &vfs::AbsPath,
+        once: bool,
+        saved: bool,
+    ) -> Vec<Arc<()>> {
+        if saved && let Some(session) = self.session.upgrade() {
+            let world = session.world.lock().unwrap();
+            let inputs: Vec<_> = world
+                .loaded_workspaces_in(&session.workspace_indexes)
+                .filter(|ws| once || ws.workspace.workspace_root() == root)
+                .map(|ws| ws.build_inputs.clone())
+                .collect();
+            if !inputs.is_empty() {
+                return inputs;
+            }
+        }
+        vec![Arc::new(())]
+    }
+}
+
 impl SharedAnalyzerRuntime {
     pub(crate) fn build_request(
         &self,
