@@ -7,6 +7,7 @@ mod base_db;
 mod ide;
 mod ide_db;
 mod load_cargo;
+mod notify;
 mod ra;
 
 fn main() -> Result<()> {
@@ -19,6 +20,7 @@ fn main() -> Result<()> {
     let ide_db = ide.dependency("ide-db")?;
     let hir = root.dependency("hir")?;
     let packages = [
+        ("analyzed-ra-vfs-notify", root.dependency("vfs-notify")?),
         ("analyzed-ra-base-db", hir.dependency("base-db")?),
         ("analyzed-ra-hir-expand", hir.dependency("hir-expand")?),
         ("analyzed-ra-hir-def", hir.dependency("hir-def")?),
@@ -51,6 +53,7 @@ fn main() -> Result<()> {
     for (name, package) in &packages {
         let mut sources = package.prepare(out.join(name))?;
         match *name {
+            "analyzed-ra-vfs-notify" => notify::patch(&mut sources)?,
             "analyzed-ra-base-db" => base_db::patch(&mut sources)?,
             "analyzed-ra-hir-def" | "analyzed-ra-hir-ide" => {
                 sources.edit("src/test_db.rs", |source| {

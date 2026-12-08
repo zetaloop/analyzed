@@ -64,6 +64,7 @@ dependencies = [
  "analyzed-ra-ide-ssr",
  "analyzed-ra-load-cargo",
  "analyzed-ra-project-model",
+ "analyzed-ra-vfs-notify",
  "anyhow",
  "base64",
  "cargo_metadata",
@@ -89,7 +90,6 @@ dependencies = [
  "ra_ap_syntax",
  "ra_ap_toolchain",
  "ra_ap_vfs",
- "ra_ap_vfs-notify",
  "rayon",
  "rustc-hash 2.1.3",
  "scip",
@@ -420,6 +420,7 @@ dependencies = [
  "analyzed-ra-hir-expand",
  "analyzed-ra-ide-db",
  "analyzed-ra-project-model",
+ "analyzed-ra-vfs-notify",
  "anyhow",
  "crossbeam-channel",
  "itertools",
@@ -428,7 +429,6 @@ dependencies = [
  "ra_ap_span",
  "ra_ap_tt",
  "ra_ap_vfs",
- "ra_ap_vfs-notify",
  "tracing",
 ]
 
@@ -471,6 +471,21 @@ dependencies = [
  "ra_ap_test_utils",
  "ra_ap_tt",
  "triomphe",
+]
+
+[[package]]
+name = "analyzed-ra-vfs-notify"
+version = "0.5.4"
+dependencies = [
+ "crossbeam-channel",
+ "notify",
+ "ra_ap_paths",
+ "ra_ap_stdx",
+ "ra_ap_vfs",
+ "rayon",
+ "rustc-hash 2.1.3",
+ "tracing",
+ "walkdir",
 ]
 
 [[package]]
@@ -2066,23 +2081,6 @@ dependencies = [
  "ra_ap_stdx",
  "rustc-hash 2.1.3",
  "tracing",
-]
-
-[[package]]
-name = "ra_ap_vfs-notify"
-version = "0.0.370"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e701bb5438725b8bb17a803b96309d086c0734ec88fe98ab0baf7553a94fe46"
-dependencies = [
- "crossbeam-channel",
- "notify",
- "ra_ap_paths",
- "ra_ap_stdx",
- "ra_ap_vfs",
- "rayon",
- "rustc-hash 2.1.3",
- "tracing",
- "walkdir",
 ]
 
 [[package]]
