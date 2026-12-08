@@ -13,7 +13,9 @@ use triomphe::Arc;
 use vfs::{ChangeKind, LineEndings, VfsPath};
 
 use crate::{
-    config::ConfigChange, global_state::FetchWorkspaceRequest, shared_analyzer::ChangedPath,
+    config::ConfigChange,
+    global_state::FetchWorkspaceRequest,
+    shared_analyzer::{ChangedPath, normalize_vfs_path},
 };
 
 impl crate::global_state::GlobalState {
@@ -59,6 +61,7 @@ impl crate::global_state::GlobalState {
                 self.minicore.minicore_text = self.shared.minicore();
             }
             if path.name_and_extension() == Some(("rust-analyzer", Some("toml"))) {
+                let logical = normalize_vfs_path(&path);
                 let text = self
                     .mem_docs
                     .get(&path)
@@ -68,11 +71,12 @@ impl crate::global_state::GlobalState {
                         shared
                             .ratoml_files()
                             .into_iter()
-                            .find(|(p, _, _, _)| *p == path)
+                            .rev()
+                            .find(|(p, _, _, _)| normalize_vfs_path(p) == logical)
                             .map(|(_, _, _, text)| text)
                     })
                     .or_else(|| path.as_path().and_then(|p| fs::read_to_string(p).ok()));
-                modified_ratoml_files.insert(path.clone(), text);
+                modified_ratoml_files.insert(logical, text);
             }
             if kind == ChangeKind::Delete
                 && let Some(id) = id
@@ -158,21 +162,22 @@ impl crate::global_state::GlobalState {
         self.update_ratoml(Default::default());
     }
 
-    fn update_ratoml(&mut self, modified: BTreeMap<VfsPath, Option<String>>) {
+    fn update_ratoml(&mut self, mut modified: BTreeMap<VfsPath, Option<String>>) {
         let shared = &self.shared;
         let mut change = ConfigChange::default();
+        for path in self.mem_docs.iter() {
+            if path.name_and_extension() == Some(("rust-analyzer", Some("toml")))
+                && let Some(doc) = self.mem_docs.get(path)
+                && let Ok(text) = std::str::from_utf8(&doc.data)
+            {
+                modified.insert(normalize_vfs_path(path), Some(text.to_owned()));
+            }
+        }
         if let Some(path) = Self::user_config_path() {
-            let logical = VfsPath::from(path.clone());
+            let logical = normalize_vfs_path(&VfsPath::from(path.clone()));
             let text = modified
                 .get(&logical)
                 .cloned()
-                .or_else(|| {
-                    self.mem_docs.get(&logical).and_then(|doc| {
-                        std::str::from_utf8(&doc.data)
-                            .ok()
-                            .map(|s| Some(s.to_owned()))
-                    })
-                })
                 .or_else(|| fs::read_to_string(path).ok().map(Some));
             if let Some(text) = text {
                 change.change_user_config(text.map(Arc::from));
@@ -182,24 +187,9 @@ impl crate::global_state::GlobalState {
         let mut files = shared
             .ratoml_files()
             .into_iter()
-            .map(|(path, id, library, text)| (path, (id, library, Some(text))))
+            .map(|(path, id, library, text)| (normalize_vfs_path(&path), (id, library, Some(text))))
             .collect::<BTreeMap<_, _>>();
-        for (path, text) in self
-            .mem_docs
-            .iter()
-            .filter(|p| p.name_and_extension() == Some(("rust-analyzer", Some("toml"))))
-            .filter_map(|p| {
-                Some((
-                    p.clone(),
-                    Some(
-                        std::str::from_utf8(&self.mem_docs.get(p)?.data)
-                            .ok()?
-                            .to_owned(),
-                    ),
-                ))
-            })
-            .chain(modified)
-        {
+        for (path, text) in modified {
             if let Some((id, library)) = shared.source_root_for_path(&path) {
                 files.insert(path, (id, library, text));
             }

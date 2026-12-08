@@ -298,6 +298,9 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
             "pub(crate) fn workspace_ratoml_paths(&self) -> Vec<VfsPath>",
             &[],
         )?;
+    source
+        .select(item("workspace_ratoml_paths").call("VfsPath::from"))?
+        .wrap("crate::shared_analyzer::normalize_vfs_path(&_)")?;
     let classify = process
         .if_expr()
         .has(root().condition().references("source_root.is_library"));
