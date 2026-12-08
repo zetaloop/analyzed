@@ -23,6 +23,7 @@ pub(crate) fn clear_native_diagnostics_for_closed_file(state: &mut GlobalState, 
     if let Ok(Some(file_id)) = state.shared.vfs_path_to_file_id(&path) {
         state.diagnostics.clear_native_for(file_id);
     }
+    state.document_changed(path);
 }
 
 pub(crate) fn handle_did_save_text_document(

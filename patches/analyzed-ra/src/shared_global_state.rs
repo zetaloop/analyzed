@@ -106,7 +106,6 @@ impl GlobalState {
         let check_fixes = self.diagnostics.check_fixes.clone();
         let mem_docs = self.mem_docs.clone();
         let semantic_tokens_cache = self.semantic_tokens_cache.clone();
-        let vfs = self.vfs.clone();
         let workspaces = self.workspaces.clone();
         let proc_macros_loaded = !self.config.expand_proc_macros()
             || self
@@ -124,7 +123,6 @@ impl GlobalState {
                 analysis,
                 mem_docs: mem_docs.clone(),
                 semantic_tokens_cache: semantic_tokens_cache.clone(),
-                vfs: vfs.clone(),
                 workspaces: workspaces.clone(),
                 proc_macros_loaded,
                 flycheck: flycheck.clone(),
@@ -147,7 +145,6 @@ impl GlobalStateSnapshot {
         let check_fixes = self.check_fixes.clone();
         let mem_docs = self.mem_docs.clone();
         let semantic_tokens_cache = self.semantic_tokens_cache.clone();
-        let vfs = self.vfs.clone();
         let workspaces = self.workspaces.clone();
         let proc_macros_loaded = self.proc_macros_loaded;
         let flycheck = self.flycheck.clone();
@@ -162,7 +159,6 @@ impl GlobalStateSnapshot {
                 analysis,
                 mem_docs: mem_docs.clone(),
                 semantic_tokens_cache: semantic_tokens_cache.clone(),
-                vfs: vfs.clone(),
                 workspaces: workspaces.clone(),
                 proc_macros_loaded,
                 flycheck: flycheck.clone(),

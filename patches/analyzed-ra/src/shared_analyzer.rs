@@ -1,5 +1,8 @@
+#[path = "shared_analyzer/loader.rs"]
+mod loader;
 #[path = "shared_analyzer/roots.rs"]
 mod roots;
+pub(crate) use loader::{ChangedPath, DiskEvent, LoaderHandle};
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque, hash_map::Entry},
@@ -2948,51 +2951,6 @@ impl SharedAnalyzerRuntime {
             .source_root_for_path(self.workspace_indexes(), path)
     }
 
-    pub(crate) fn apply_base_file_changes(
-        &self,
-        files: Vec<SharedBaseFileChange>,
-    ) -> anyhow::Result<()> {
-        if files.is_empty() {
-            return Ok(());
-        }
-
-        let base_file_access = self
-            .session
-            .world
-            .lock()
-            .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?
-            .base_file_access();
-        let _base_files = base_file_access
-            .lock()
-            .map_err(|error| anyhow::format_err!("shared base-file mutex is poisoned: {error}"))?;
-        let files: Vec<_> = files
-            .into_iter()
-            .map(|file| (normalize_vfs_path(&file.path), file))
-            .collect();
-        {
-            let world =
-                self.session.world.lock().map_err(|error| {
-                    anyhow::format_err!("shared world mutex is poisoned: {error}")
-                })?;
-            if !world.base_files_changed(self.workspace_indexes(), &files) {
-                self.refresh_session_cache(&world);
-                return Ok(());
-            }
-        }
-        let _write = self.file_writer();
-        let mut world = self
-            .session
-            .world
-            .lock()
-            .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?;
-        let changed = world.apply_base_file_changes(self.workspace_indexes(), files)?;
-        if changed {
-            ide_db::gc::changed();
-        }
-        self.refresh_session_cache(&world);
-        Ok(())
-    }
-
     pub(crate) fn sync_open_files(
         &self,
         files: Vec<(VfsPath, String, LineEndings)>,
@@ -3439,6 +3397,7 @@ impl SharedProcMacroPools {
 }
 
 struct LoadedWorkspace {
+    immutable: Vec<vfs::loader::Entry>,
     crates: FxHashMap<ide::Crate, Revision>,
     summary: WorkspaceSummary,
     root_path: String,
@@ -3714,6 +3673,8 @@ fn proc_macro_loading_error(error: impl ToString) -> ProcMacroLoadingError {
 }
 
 struct SharedWorld {
+    watcher: OnceLock<Arc<loader::Disk>>,
+    external_files: BTreeMap<VfsPath, (Option<String>, Option<LineEndings>)>,
     access: Arc<SharedWorldAccess>,
     base_file_access: Arc<Mutex<()>>,
     base_file_ids: Arc<SharedBaseFileIds>,
@@ -3746,6 +3707,8 @@ impl SharedWorld {
         );
 
         Self {
+            watcher: OnceLock::new(),
+            external_files: Default::default(),
             access: Arc::new(SharedWorldAccess::default()),
             base_file_access: Arc::new(Mutex::new(())),
             base_file_ids: Arc::new(SharedBaseFileIds::default()),
@@ -4366,6 +4329,7 @@ impl SharedWorld {
 
         (
             LoadedWorkspace {
+                immutable: loaded.loaded.immutable,
                 crates: Default::default(),
                 summary: loaded.summary,
                 root_path: path_key(&VfsPath::from(
@@ -4538,32 +4502,6 @@ impl SharedWorld {
                 .then_some(index)
             })
             .collect()
-    }
-
-    fn base_files_changed(
-        &self,
-        workspaces: &[usize],
-        files: &[(VfsPath, SharedBaseFileChange)],
-    ) -> bool {
-        let db = self.host.raw_database();
-        files.iter().any(|(normalized, file)| {
-            let key = normalized.to_string();
-            let mut existing = None;
-            for index in self.base_file_workspaces(workspaces, &file.path, normalized, &key) {
-                let workspace = &self.loaded_workspaces[index];
-                let id = workspace._vfs.file_id(&key);
-                if id.is_some_and(|id| workspace._vfs.exists(id)) != file.exists
-                    || id.and_then(|id| workspace.line_endings.get(&id).copied())
-                        != file.line_endings
-                {
-                    return true;
-                }
-                existing = existing.or(id);
-            }
-            existing.is_some_and(|id| {
-                db.file_text(id).text(db).as_ref() != file.text.as_deref().unwrap_or_default()
-            })
-        })
     }
 
     fn apply_base_file_changes(

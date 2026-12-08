@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     panic::AssertUnwindSafe,
     sync::Once,
@@ -16,10 +16,23 @@ use vfs::{ChangeKind, LineEndings, VfsPath};
 use crate::{
     config::{Config, ConfigChange},
     global_state::FetchWorkspaceRequest,
-    shared_analyzer::SharedBaseFileChange,
+    shared_analyzer::ChangedPath,
 };
 
 impl crate::global_state::GlobalState {
+    pub(crate) fn document_changed(&mut self, path: VfsPath) {
+        let id = self.shared.vfs_path_to_file_id(&path).ok().flatten();
+        self.changed_paths.push(ChangedPath {
+            path,
+            kind: if id.is_some() {
+                ChangeKind::Modify
+            } else {
+                ChangeKind::Create
+            },
+            id,
+        });
+    }
+
     pub(crate) fn process_shared_changes(&mut self) -> (bool, Option<Duration>) {
         if !self.reload_pending
             && !self.proc_macro_clients_failed
@@ -30,94 +43,65 @@ impl crate::global_state::GlobalState {
         }
         let shared = self.shared.clone();
         let generation_changed = shared.config_generation_changed();
-        let mut modified_ratoml_files = Vec::new();
+        let mut modified_ratoml_files = BTreeMap::new();
         let mut workspace_structure_change = None;
-        let mut base_file_changes = Vec::new();
-        let mut changed = false;
+        let mut changed = !self.changed_paths.is_empty();
         let mut cancellation_time = None;
-
-        {
-            let mut guard = self.vfs.write();
-            let changed_files = guard.0.take_changes();
-            if !changed_files.is_empty() {
-                changed = true;
+        let additional_files = self
+            .config
+            .discover_workspace_config()
+            .map(|cfg| {
+                cfg.files_to_watch
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for ChangedPath { path, kind, id } in std::mem::take(&mut self.changed_paths) {
+            if path.name_and_extension() == Some(("minicore", Some("rs"))) {
+                self.minicore.minicore_text = self.shared.minicore();
             }
-
-            let additional_files = self
-                .config
-                .discover_workspace_config()
-                .map(|cfg| {
-                    cfg.files_to_watch
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            let vfs = &guard.0;
-
-            for file in changed_files.into_values() {
-                let vfs_path = vfs.file_path(file.file_id).clone();
-                let file_kind = file.kind();
-                let file_exists = file.exists();
-                let file_is_created_or_deleted = file.is_created_or_deleted();
-                let (text, line_endings) = match file.change {
-                    vfs::Change::Create(vfs::FileContents::Text { text, line_endings }, _)
-                    | vfs::Change::Modify(vfs::FileContents::Text { text, line_endings }, _) => {
-                        (Some(text), Some(line_endings))
-                    }
-                    _ => (None, None),
-                };
-
-                if let Some(("rust-analyzer", Some("toml"))) = vfs_path.name_and_extension() {
-                    modified_ratoml_files.push((
-                        file_kind,
-                        crate::shared_analyzer::normalize_vfs_path(&vfs_path),
-                        text.clone(),
-                    ));
-                }
-
-                if let Some(path) = vfs_path.as_path() {
-                    if file_is_created_or_deleted {
-                        workspace_structure_change
-                            .get_or_insert((path.to_path_buf(), false))
-                            .1 |= self.crate_graph_file_dependencies.contains(&vfs_path);
-                    } else if crate::reload::should_refresh_for_change(
-                        path,
-                        file_kind,
-                        &additional_files,
-                    ) {
-                        workspace_structure_change.get_or_insert((path.to_path_buf(), false));
-                    }
-                }
-
-                if !file_exists && let Ok(Some(file_id)) = shared.vfs_path_to_file_id(&vfs_path) {
-                    self.diagnostics.clear_native_for(file_id);
-                }
-
-                if !self.mem_docs.contains(&vfs_path)
-                    || self.source_root_config.path_is_library(&vfs_path)
-                {
-                    base_file_changes.push(SharedBaseFileChange {
-                        path: vfs_path,
-                        line_endings,
-                        exists: file_exists,
-                        text,
-                    });
+            if path.name_and_extension() == Some(("rust-analyzer", Some("toml"))) {
+                let text = self
+                    .mem_docs
+                    .get(&path)
+                    .and_then(|doc| std::str::from_utf8(&doc.data).ok())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| {
+                        shared
+                            .ratoml_files()
+                            .into_iter()
+                            .find(|(p, _, _, _)| *p == path)
+                            .map(|(_, _, _, text)| text)
+                    })
+                    .or_else(|| path.as_path().and_then(|p| fs::read_to_string(p).ok()));
+                modified_ratoml_files.insert(path.clone(), text);
+            }
+            if kind == ChangeKind::Delete
+                && let Some(id) = id
+            {
+                self.diagnostics.clear_native_for(id);
+            }
+            if let Some(abs) = path.as_path() {
+                if kind != ChangeKind::Modify {
+                    workspace_structure_change
+                        .get_or_insert((abs.to_owned(), false))
+                        .1 |= self.crate_graph_file_dependencies.contains(&path);
+                } else if crate::reload::should_refresh_for_change(abs, kind, &additional_files) {
+                    workspace_structure_change.get_or_insert((abs.to_owned(), false));
                 }
             }
         }
-
-        if let Err(error) = shared.apply_base_file_changes(base_file_changes) {
-            tracing::error!("failed to apply shared analyzer base file changes: {error}");
-            return (false, None);
-        }
-        let generation_changed = shared.config_generation_changed() || generation_changed;
-
         if changed || generation_changed {
             let open_files = self
                 .mem_docs
                 .iter()
-                .filter(|path| !self.source_root_config.path_is_library(path))
+                .filter(|path| {
+                    !self.source_root_config.path_is_library(path)
+                        && !path
+                            .as_path()
+                            .is_some_and(|p| self.config.excluded().any(|ex| p.starts_with(&ex)))
+                })
                 .filter_map(|path| {
                     let doc = self.mem_docs.get(path)?;
                     let text = std::str::from_utf8(&doc.data).ok()?.to_owned();
@@ -240,7 +224,7 @@ impl crate::global_state::GlobalState {
             });
         let shared_source_root_parent_map = Arc::new(shared.source_root_parent_map());
         let config_change = self.config_change_from_ratoml(
-            Vec::new(),
+            BTreeMap::new(),
             shared_ratoml_files,
             user_config_text,
             shared_source_root_parent_map,
@@ -261,7 +245,7 @@ impl crate::global_state::GlobalState {
 
     fn config_change_from_ratoml(
         &self,
-        modified_ratoml_files: Vec<(ChangeKind, VfsPath, Option<String>)>,
+        modified_ratoml_files: BTreeMap<VfsPath, Option<String>>,
         shared_ratoml_files: Vec<(VfsPath, SourceRootId, bool, String)>,
         user_config_text: Option<String>,
         shared_source_root_parent_map: Arc<FxHashMap<SourceRootId, SourceRootId>>,
@@ -299,7 +283,7 @@ impl crate::global_state::GlobalState {
             .collect::<Vec<_>>();
         let mut user_config_changed = false;
 
-        for (_kind, vfs_path, text) in modified_ratoml_files {
+        for (vfs_path, text) in modified_ratoml_files {
             let vfs_path = crate::shared_analyzer::normalize_vfs_path(&vfs_path);
             let text = text.map(Arc::<str>::from);
             if vfs_path.as_path() == user_config_abs_path {

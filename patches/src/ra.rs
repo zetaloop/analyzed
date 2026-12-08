@@ -48,6 +48,9 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     })?;
     sources.edit("src/diagnostics.rs", patch_diagnostics_source)?;
     sources.edit("src/global_state.rs", patch_global_state_source)?;
+    sources.edit("src/mem_docs.rs", |source| {
+        source.select(item("MemDocs::contains"))?.remove()
+    })?;
     let pool = sources.read("src/task_pool.rs")?;
     sources.edit("src/main_loop.rs", |source| {
         patch_main_loop_source(source, &pool)
@@ -321,7 +324,7 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
     source
         .select(item("GlobalStateSnapshot"))?
         .add_field("pub(crate) shared: crate::shared_analyzer::SharedAnalyzerRuntime")?;
-    for field in ["mem_docs", "vfs", "minicore"] {
+    for field in ["mem_docs", "minicore"] {
         source
             .select(item("GlobalStateSnapshot").field(field))?
             .set_visibility("pub(crate)")?;
@@ -393,7 +396,32 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
             .select(item("GlobalState::new").record("GlobalState").field(field))?
             .remove()?;
     }
+    for target in [
+        item("GlobalState").field("vfs"),
+        item("GlobalStateSnapshot").field("vfs"),
+        item("GlobalState::new").record("GlobalState").field("vfs"),
+        item("GlobalState::snapshot")
+            .record("GlobalStateSnapshot")
+            .field("vfs"),
+    ] {
+        source.select(target)?.remove()?;
+    }
+    for import in ["RwLock", "LineEndings", "FileId"] {
+        source.select(root().import(import))?.remove()?;
+    }
+    source
+        .select(item("GlobalState"))?
+        .add_field("pub(crate) changed_paths: Vec<crate::shared_analyzer::ChangedPath>")?;
+    source
+        .select(item("GlobalState::new").record("GlobalState"))?
+        .add_field("changed_paths: Vec::new()")?;
     let constructor = item("GlobalState::new");
+    source
+        .select(item("GlobalState").field("loader"))?
+        .set_type("crate::shared_analyzer::LoaderHandle")?;
+    source
+        .select(constructor.clone().binding("loader").value())?
+        .set_value("shared.loader()")?;
     for binding in ["cancellation_pool", "last_gc_revision"] {
         source
             .select(constructor.clone().body().region(
@@ -464,6 +492,33 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
 }
 
 fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<dyn Error>> {
+    let files = item("GlobalState::handle_vfs_msg");
+    source.select(root().import("VfsPath"))?.remove()?;
+    source.describe("Event::Vfs(message)")?;
+    source
+        .select(item("Event").variant("Vfs").field("message"))?
+        .set_type("crate::shared_analyzer::DiskEvent")?;
+    source
+        .select(files.clone().parameter("message"))?
+        .set_type("crate::shared_analyzer::DiskEvent")?;
+    source
+        .select(files.clone().body().region(
+            root().binding("is_changed").before(),
+            root().binding("is_changed").after(),
+        ))?
+        .remove()?;
+    let changes = files.clone().arm("vfs::loader::Message::Changed");
+    source
+        .select(changes.clone().body())?
+        .set_value("{ self.debounce_workspace_fetch(); self.changed_paths.extend(files); }")?;
+    source
+        .select(changes)?
+        .set_binding("crate::shared_analyzer::DiskEvent::Files(files)")?;
+    source
+        .select(files.arm("vfs::loader::Message::Progress"))?
+        .set_binding(
+            "crate::shared_analyzer::DiskEvent::Progress { n_total, n_done, dir, config_version }",
+        )?;
     for import in [
         "SourceDatabase",
         "FetchWorkspaceResponse",
@@ -712,6 +767,17 @@ fn patch_op_queue_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    let switch = item("GlobalState::switch_workspaces");
+    source
+        .select(switch.clone().binding("watch").value())?
+        .set_value("project_folders.watch")?;
+    let configure = switch.clone().call("set_config");
+    for argument in [
+        "matches!(files_config.watcher, FilesWatcher::Server)",
+        "&self.shared",
+    ] {
+        source.select(configure.clone())?.add_argument(argument)?;
+    }
     for import in ["mem", "ChangeWithProcMacros", "ProcMacroClient"] {
         source.select(root().import(import))?.remove()?;
     }
@@ -882,6 +948,19 @@ fn patch_flycheck_to_proto_source(source: &mut Source) -> Result<(), Box<dyn Err
 }
 
 fn patch_notification_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    let open = item("handle_did_open_text_document");
+    source
+        .select(open.clone().call("insert_excluded_file"))?
+        .remove()?;
+    source.select(open.clone().if_expr().has(root().condition().call("path_is_library")))?.set_value("if !state.source_root_config.path_is_library(&path) { state.document_changed(path.clone()); }")?;
+    let edit = item("handle_did_change_text_document");
+    source
+        .select(edit.clone().call("set_file_contents"))?
+        .set_value("state.document_changed(path)")?;
+    source
+        .select(edit.call("clone_from"))?
+        .set_value("*data = new_contents")?;
+
     source
         .select(
             item("handle_did_close_text_document")

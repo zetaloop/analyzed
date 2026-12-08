@@ -367,6 +367,7 @@ impl GlobalState {
             }
             self.shared = shared.clone();
             if runtime_changed {
+                self.shared.bind_loader(&mut self.loader);
                 self.listen_workspace_updates();
             }
             self.workspace_adoption = (*adopted && !self.build_data_adoption)
@@ -616,6 +617,9 @@ impl GlobalState {
                 self.shared.retire();
             }
             self.shared = shared.clone();
+            if runtime_changed {
+                self.shared.bind_loader(&mut self.loader);
+            }
         }
         self.minicore.minicore_text = self.shared.minicore();
         self.reload_config_from_shared();

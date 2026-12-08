@@ -20,6 +20,7 @@ pub enum ProcMacroLoadState {
 }
 
 pub struct WorkspaceLoad {
+    pub immutable: Vec<vfs::loader::Entry>,
     pub crate_graph: CrateGraphBuilder,
     pub proc_macro_paths: ProcMacroPaths,
     pub proc_macros: Vec<ProcMacroLoad>,
@@ -72,6 +73,13 @@ pub fn load_workspace_change(
     );
     let project_folders = ProjectFolders::new(std::slice::from_ref(&ws), &[], None);
     let source_root_config = project_folders.source_root_config;
+    let immutable = project_folders
+        .load
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !project_folders.watch.contains(i))
+        .map(|(_, entry)| entry.clone())
+        .collect();
     loader.set_config(vfs::loader::Config {
         load: project_folders.load,
         watch: vec![],
@@ -85,6 +93,7 @@ pub fn load_workspace_change(
         file_texts.push((file_id, text));
     });
     Ok(WorkspaceLoad {
+        immutable,
         crate_graph,
         proc_macro_paths,
         proc_macros,
