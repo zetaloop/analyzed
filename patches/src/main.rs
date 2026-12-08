@@ -15,8 +15,24 @@ fn main() -> Result<()> {
     let version = project["workspace"]["package"]["version"].as_str().unwrap();
     let root = Package::load(env!("CARGO_MANIFEST_PATH"))?.dependency("ra_ap_rust-analyzer")?;
     let ide = root.dependency("ide")?;
+    let ide_db = ide.dependency("ide-db")?;
+    let hir = root.dependency("hir")?;
     let packages = [
-        ("analyzed-ra-ide-db", ide.dependency("ide-db")?),
+        ("analyzed-ra-base-db", hir.dependency("base-db")?),
+        ("analyzed-ra-hir-expand", hir.dependency("hir-expand")?),
+        ("analyzed-ra-hir-def", hir.dependency("hir-def")?),
+        ("analyzed-ra-hir-ty", root.dependency("hir-ty")?),
+        ("analyzed-ra-hir-ide", hir.dependency("hir-ide")?),
+        ("analyzed-ra-hir", hir),
+        (
+            "analyzed-ra-project-model",
+            root.dependency("project-model")?,
+        ),
+        (
+            "analyzed-ra-test-fixture",
+            ide_db.dependency("test-fixture")?,
+        ),
+        ("analyzed-ra-ide-db", ide_db),
         ("analyzed-ra-ide-assists", ide.dependency("ide-assists")?),
         (
             "analyzed-ra-ide-completion",
@@ -75,8 +91,40 @@ fn main() -> Result<()> {
                 .as_table_mut()
                 .unwrap()
                 .insert("test".into(), parity.into());
-            let dependencies = manifest["dependencies"].as_table_mut().unwrap();
-            for (alias, dep) in dependencies {
+            if matches!(
+                *name,
+                "analyzed-ra"
+                    | "analyzed-ra-hir-def"
+                    | "analyzed-ra-hir-ide"
+                    | "analyzed-ra-ide"
+                    | "analyzed-ra-ide-assists"
+                    | "analyzed-ra-ide-completion"
+                    | "analyzed-ra-ide-diagnostics"
+                    | "analyzed-ra-ide-ssr"
+            ) {
+                let upstream = format!("={}", package.data().version);
+                let mut dev = toml::toml! {
+                    expect-test = "1.5.1"
+                    test-fixture = { package = "ra_ap_test_fixture", version = (upstream.clone()) }
+                    test-utils = { package = "ra_ap_test_utils", version = (upstream.clone()) }
+                };
+                if *name == "analyzed-ra-hir-ide" {
+                    dev.insert(
+                        "project-model".into(),
+                        toml::toml! {
+                            package = "ra_ap_project_model"
+                            version = (upstream)
+                        }
+                        .into(),
+                    );
+                }
+                manifest.insert("dev-dependencies".into(), dev.into());
+            }
+            for (alias, dep) in manifest
+                .iter_mut()
+                .filter(|(key, _)| matches!(key.as_str(), "dependencies" | "dev-dependencies"))
+                .flat_map(|(_, table)| table.as_table_mut().unwrap())
+            {
                 let upstream = dep.get("package").and_then(Value::as_str).unwrap_or(alias);
                 if let Some((replacement, _)) = packages
                     .iter()
@@ -89,25 +137,6 @@ fn main() -> Result<()> {
                     dep.insert("version".into(), format!("={version}").into());
                     dep.insert("path".into(), format!("../{replacement}").into());
                 }
-            }
-            if *name != "analyzed-ra-load-cargo" {
-                let mut dev = toml::toml! { expect-test = "1.5.1" };
-                if *name != "analyzed-ra-ide-db" {
-                    for (alias, package_name) in [
-                        ("test-fixture", "ra_ap_test_fixture"),
-                        ("test-utils", "ra_ap_test_utils"),
-                    ] {
-                        dev.insert(
-                            alias.into(),
-                            toml::toml! {
-                                package = (package_name)
-                                version = (format!("={}", package.data().version))
-                            }
-                            .into(),
-                        );
-                    }
-                }
-                manifest.insert("dev-dependencies".into(), dev.into());
             }
             if *name == "analyzed-ra" {
                 manifest["package"]["build"] = false.into();

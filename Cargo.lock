@@ -55,11 +55,15 @@ dependencies = [
 name = "analyzed-ra"
 version = "0.5.4"
 dependencies = [
+ "analyzed-ra-hir",
+ "analyzed-ra-hir-def",
+ "analyzed-ra-hir-ty",
  "analyzed-ra-ide",
  "analyzed-ra-ide-completion",
  "analyzed-ra-ide-db",
  "analyzed-ra-ide-ssr",
  "analyzed-ra-load-cargo",
+ "analyzed-ra-project-model",
  "anyhow",
  "base64",
  "cargo_metadata",
@@ -77,14 +81,10 @@ dependencies = [
  "process-wrap",
  "ra-ap-rustc_type_ir",
  "ra_ap_cfg",
- "ra_ap_hir",
- "ra_ap_hir_def",
- "ra_ap_hir_ty",
  "ra_ap_parser",
  "ra_ap_paths",
  "ra_ap_proc_macro_api",
  "ra_ap_profile",
- "ra_ap_project_model",
  "ra_ap_stdx",
  "ra_ap_syntax",
  "ra_ap_toolchain",
@@ -111,9 +111,185 @@ dependencies = [
 ]
 
 [[package]]
+name = "analyzed-ra-base-db"
+version = "0.5.4"
+dependencies = [
+ "dashmap",
+ "indexmap",
+ "la-arena",
+ "ra_ap_cfg",
+ "ra_ap_intern",
+ "ra_ap_span",
+ "ra_ap_syntax",
+ "ra_ap_vfs",
+ "rustc-hash 2.1.3",
+ "salsa",
+ "semver",
+ "tracing",
+ "triomphe",
+]
+
+[[package]]
+name = "analyzed-ra-hir"
+version = "0.5.4"
+dependencies = [
+ "analyzed-ra-base-db",
+ "analyzed-ra-hir-def",
+ "analyzed-ra-hir-expand",
+ "analyzed-ra-hir-ide",
+ "arrayvec",
+ "either",
+ "itertools",
+ "la-arena",
+ "ra-ap-rustc_type_ir",
+ "ra_ap_cfg",
+ "ra_ap_intern",
+ "ra_ap_span",
+ "ra_ap_stdx",
+ "ra_ap_syntax",
+ "ra_ap_tt",
+ "rustc-hash 2.1.3",
+ "salsa",
+ "serde_json",
+ "smallvec",
+ "tracing",
+ "triomphe",
+]
+
+[[package]]
+name = "analyzed-ra-hir-def"
+version = "0.5.4"
+dependencies = [
+ "analyzed-ra-base-db",
+ "analyzed-ra-hir-expand",
+ "arrayvec",
+ "bitflags",
+ "cov-mark",
+ "drop_bomb",
+ "either",
+ "fst",
+ "indexmap",
+ "itertools",
+ "la-arena",
+ "ra-ap-rustc_abi",
+ "ra-ap-rustc_parse_format",
+ "ra-ap-rustc_type_ir",
+ "ra_ap_cfg",
+ "ra_ap_intern",
+ "ra_ap_span",
+ "ra_ap_stdx",
+ "ra_ap_syntax",
+ "ra_ap_syntax-bridge",
+ "ra_ap_tt",
+ "rustc-hash 2.1.3",
+ "rustc_apfloat",
+ "salsa",
+ "smallvec",
+ "thin-vec",
+ "tracing",
+ "triomphe",
+]
+
+[[package]]
+name = "analyzed-ra-hir-expand"
+version = "0.5.4"
+dependencies = [
+ "analyzed-ra-base-db",
+ "cov-mark",
+ "either",
+ "itertools",
+ "ra_ap_cfg",
+ "ra_ap_intern",
+ "ra_ap_mbe",
+ "ra_ap_parser",
+ "ra_ap_span",
+ "ra_ap_stdx",
+ "ra_ap_syntax",
+ "ra_ap_syntax-bridge",
+ "ra_ap_tt",
+ "rustc-hash 2.1.3",
+ "salsa",
+ "smallvec",
+ "thin-vec",
+ "tracing",
+ "triomphe",
+]
+
+[[package]]
+name = "analyzed-ra-hir-ide"
+version = "0.5.4"
+dependencies = [
+ "analyzed-ra-base-db",
+ "analyzed-ra-hir-def",
+ "analyzed-ra-hir-expand",
+ "analyzed-ra-hir-ty",
+ "cov-mark",
+ "either",
+ "itertools",
+ "la-arena",
+ "ra-ap-rustc_abi",
+ "ra-ap-rustc_ast_ir",
+ "ra-ap-rustc_pattern_analysis",
+ "ra-ap-rustc_type_ir",
+ "ra_ap_intern",
+ "ra_ap_macros",
+ "ra_ap_span",
+ "ra_ap_stdx",
+ "ra_ap_syntax",
+ "rustc-hash 2.1.3",
+ "rustc_apfloat",
+ "salsa",
+ "smallvec",
+ "tracing",
+ "triomphe",
+ "typed-arena",
+]
+
+[[package]]
+name = "analyzed-ra-hir-ty"
+version = "0.5.4"
+dependencies = [
+ "analyzed-ra-base-db",
+ "analyzed-ra-hir-def",
+ "analyzed-ra-hir-expand",
+ "arrayvec",
+ "bitflags",
+ "cov-mark",
+ "either",
+ "ena",
+ "indexmap",
+ "itertools",
+ "la-arena",
+ "oorandom",
+ "petgraph",
+ "ra-ap-rustc_abi",
+ "ra-ap-rustc_ast_ir",
+ "ra-ap-rustc_index",
+ "ra-ap-rustc_next_trait_solver",
+ "ra-ap-rustc_type_ir",
+ "ra_ap_intern",
+ "ra_ap_macros",
+ "ra_ap_span",
+ "ra_ap_stdx",
+ "ra_ap_syntax",
+ "rustc-hash 2.1.3",
+ "rustc_apfloat",
+ "salsa",
+ "serde",
+ "serde_derive",
+ "smallvec",
+ "thin-vec",
+ "tracing",
+ "tracing-subscriber",
+ "tracing-tree",
+ "triomphe",
+]
+
+[[package]]
 name = "analyzed-ra-ide"
 version = "0.5.4"
 dependencies = [
+ "analyzed-ra-hir",
  "analyzed-ra-ide-assists",
  "analyzed-ra-ide-completion",
  "analyzed-ra-ide-db",
@@ -129,7 +305,6 @@ dependencies = [
  "pulldown-cmark",
  "pulldown-cmark-to-cmark",
  "ra_ap_cfg",
- "ra_ap_hir",
  "ra_ap_macros",
  "ra_ap_profile",
  "ra_ap_span",
@@ -147,11 +322,11 @@ dependencies = [
 name = "analyzed-ra-ide-assists"
 version = "0.5.4"
 dependencies = [
+ "analyzed-ra-hir",
  "analyzed-ra-ide-db",
  "cov-mark",
  "either",
  "itertools",
- "ra_ap_hir",
  "ra_ap_stdx",
  "ra_ap_syntax",
  "smallvec",
@@ -162,11 +337,11 @@ dependencies = [
 name = "analyzed-ra-ide-completion"
 version = "0.5.4"
 dependencies = [
+ "analyzed-ra-base-db",
+ "analyzed-ra-hir",
  "analyzed-ra-ide-db",
  "cov-mark",
  "itertools",
- "ra_ap_base_db",
- "ra_ap_hir",
  "ra_ap_macros",
  "ra_ap_stdx",
  "ra_ap_syntax",
@@ -178,6 +353,9 @@ dependencies = [
 name = "analyzed-ra-ide-db"
 version = "0.5.4"
 dependencies = [
+ "analyzed-ra-base-db",
+ "analyzed-ra-hir",
+ "analyzed-ra-test-fixture",
  "arrayvec",
  "bitflags",
  "cov-mark",
@@ -188,15 +366,12 @@ dependencies = [
  "line-index",
  "memchr",
  "nohash-hasher",
- "ra_ap_base_db",
- "ra_ap_hir",
  "ra_ap_macros",
  "ra_ap_parser",
  "ra_ap_profile",
  "ra_ap_span",
  "ra_ap_stdx",
  "ra_ap_syntax",
- "ra_ap_test_fixture",
  "ra_ap_test_utils",
  "ra_ap_vfs",
  "rayon",
@@ -211,12 +386,12 @@ dependencies = [
 name = "analyzed-ra-ide-diagnostics"
 version = "0.5.4"
 dependencies = [
+ "analyzed-ra-hir",
  "analyzed-ra-ide-db",
  "cov-mark",
  "either",
  "itertools",
  "ra_ap_cfg",
- "ra_ap_hir",
  "ra_ap_paths",
  "ra_ap_stdx",
  "ra_ap_syntax",
@@ -229,10 +404,10 @@ dependencies = [
 name = "analyzed-ra-ide-ssr"
 version = "0.5.4"
 dependencies = [
+ "analyzed-ra-hir",
  "analyzed-ra-ide-db",
  "cov-mark",
  "itertools",
- "ra_ap_hir",
  "ra_ap_parser",
  "ra_ap_syntax",
 ]
@@ -241,19 +416,60 @@ dependencies = [
 name = "analyzed-ra-load-cargo"
 version = "0.5.4"
 dependencies = [
+ "analyzed-ra-hir-expand",
  "analyzed-ra-ide-db",
+ "analyzed-ra-project-model",
  "anyhow",
  "crossbeam-channel",
  "itertools",
- "ra_ap_hir_expand",
  "ra_ap_intern",
  "ra_ap_proc_macro_api",
- "ra_ap_project_model",
  "ra_ap_span",
  "ra_ap_tt",
  "ra_ap_vfs",
  "ra_ap_vfs-notify",
  "tracing",
+]
+
+[[package]]
+name = "analyzed-ra-project-model"
+version = "0.5.4"
+dependencies = [
+ "analyzed-ra-base-db",
+ "anyhow",
+ "cargo_metadata",
+ "itertools",
+ "la-arena",
+ "ra_ap_cfg",
+ "ra_ap_intern",
+ "ra_ap_paths",
+ "ra_ap_span",
+ "ra_ap_stdx",
+ "ra_ap_toolchain",
+ "rustc-hash 2.1.3",
+ "semver",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "toml",
+ "tracing",
+ "triomphe",
+]
+
+[[package]]
+name = "analyzed-ra-test-fixture"
+version = "0.5.4"
+dependencies = [
+ "analyzed-ra-base-db",
+ "analyzed-ra-hir-expand",
+ "ra_ap_cfg",
+ "ra_ap_intern",
+ "ra_ap_paths",
+ "ra_ap_span",
+ "ra_ap_stdx",
+ "ra_ap_test_utils",
+ "ra_ap_tt",
+ "triomphe",
 ]
 
 [[package]]
@@ -1600,27 +1816,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ra_ap_base_db"
-version = "0.0.370"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2dcb1766bf13996109b636f2ce39bf8da06e77cbada91a5b39c0e814d82bb7e8"
-dependencies = [
- "dashmap",
- "indexmap",
- "la-arena",
- "ra_ap_cfg",
- "ra_ap_intern",
- "ra_ap_span",
- "ra_ap_syntax",
- "ra_ap_vfs",
- "rustc-hash 2.1.3",
- "salsa",
- "semver",
- "tracing",
- "triomphe",
-]
-
-[[package]]
 name = "ra_ap_cfg"
 version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1638,172 +1833,6 @@ name = "ra_ap_edition"
 version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "435a999f09893ae3795cd2fc9fe53508c1f8d80530f343190288478fbbc04914"
-
-[[package]]
-name = "ra_ap_hir"
-version = "0.0.370"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f745bc858d96613dacc300338c86e8606b990317b19a5590b58708f36ddb4d52"
-dependencies = [
- "arrayvec",
- "either",
- "itertools",
- "la-arena",
- "ra-ap-rustc_type_ir",
- "ra_ap_base_db",
- "ra_ap_cfg",
- "ra_ap_hir-ide",
- "ra_ap_hir_def",
- "ra_ap_hir_expand",
- "ra_ap_intern",
- "ra_ap_span",
- "ra_ap_stdx",
- "ra_ap_syntax",
- "ra_ap_tt",
- "rustc-hash 2.1.3",
- "salsa",
- "serde_json",
- "smallvec",
- "tracing",
- "triomphe",
-]
-
-[[package]]
-name = "ra_ap_hir-ide"
-version = "0.0.370"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bbec8b2a5b6e2fa0df660b791e578223a1da94f27f8d5d7d5d98ef5f05b9d0c"
-dependencies = [
- "cov-mark",
- "either",
- "itertools",
- "la-arena",
- "ra-ap-rustc_abi",
- "ra-ap-rustc_ast_ir",
- "ra-ap-rustc_pattern_analysis",
- "ra-ap-rustc_type_ir",
- "ra_ap_base_db",
- "ra_ap_hir_def",
- "ra_ap_hir_expand",
- "ra_ap_hir_ty",
- "ra_ap_intern",
- "ra_ap_macros",
- "ra_ap_span",
- "ra_ap_stdx",
- "ra_ap_syntax",
- "rustc-hash 2.1.3",
- "rustc_apfloat",
- "salsa",
- "smallvec",
- "tracing",
- "triomphe",
- "typed-arena",
-]
-
-[[package]]
-name = "ra_ap_hir_def"
-version = "0.0.370"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8b4029053fb96a1ca75904353dc5f74b7a4e5867a4a87c9b2ac9d6f6bd1105f"
-dependencies = [
- "arrayvec",
- "bitflags",
- "cov-mark",
- "drop_bomb",
- "either",
- "fst",
- "indexmap",
- "itertools",
- "la-arena",
- "ra-ap-rustc_abi",
- "ra-ap-rustc_parse_format",
- "ra-ap-rustc_type_ir",
- "ra_ap_base_db",
- "ra_ap_cfg",
- "ra_ap_hir_expand",
- "ra_ap_intern",
- "ra_ap_span",
- "ra_ap_stdx",
- "ra_ap_syntax",
- "ra_ap_syntax-bridge",
- "ra_ap_tt",
- "rustc-hash 2.1.3",
- "rustc_apfloat",
- "salsa",
- "smallvec",
- "thin-vec",
- "tracing",
- "triomphe",
-]
-
-[[package]]
-name = "ra_ap_hir_expand"
-version = "0.0.370"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "286133c8f7cd6826b847fa3744912bd50b3f58d841eb74d475df05f79420a4d9"
-dependencies = [
- "cov-mark",
- "either",
- "itertools",
- "ra_ap_base_db",
- "ra_ap_cfg",
- "ra_ap_intern",
- "ra_ap_mbe",
- "ra_ap_parser",
- "ra_ap_span",
- "ra_ap_stdx",
- "ra_ap_syntax",
- "ra_ap_syntax-bridge",
- "ra_ap_tt",
- "rustc-hash 2.1.3",
- "salsa",
- "smallvec",
- "thin-vec",
- "tracing",
- "triomphe",
-]
-
-[[package]]
-name = "ra_ap_hir_ty"
-version = "0.0.370"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "adadca1971d8863c23b66bfd32619bab40420bba0b8bc0536ce6999dc1167f82"
-dependencies = [
- "arrayvec",
- "bitflags",
- "cov-mark",
- "either",
- "ena",
- "indexmap",
- "itertools",
- "la-arena",
- "oorandom",
- "petgraph",
- "ra-ap-rustc_abi",
- "ra-ap-rustc_ast_ir",
- "ra-ap-rustc_index",
- "ra-ap-rustc_next_trait_solver",
- "ra-ap-rustc_type_ir",
- "ra_ap_base_db",
- "ra_ap_hir_def",
- "ra_ap_hir_expand",
- "ra_ap_intern",
- "ra_ap_macros",
- "ra_ap_span",
- "ra_ap_stdx",
- "ra_ap_syntax",
- "rustc-hash 2.1.3",
- "rustc_apfloat",
- "salsa",
- "serde",
- "serde_derive",
- "smallvec",
- "thin-vec",
- "tracing",
- "tracing-subscriber",
- "tracing-tree",
- "triomphe",
-]
 
 [[package]]
 name = "ra_ap_intern"
@@ -1912,33 +1941,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ra_ap_project_model"
-version = "0.0.370"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17b61adf067ad447dda208a68399fa7a181a2f0f61fc43485db3e6306dfe59f9"
-dependencies = [
- "anyhow",
- "cargo_metadata",
- "itertools",
- "la-arena",
- "ra_ap_base_db",
- "ra_ap_cfg",
- "ra_ap_intern",
- "ra_ap_paths",
- "ra_ap_span",
- "ra_ap_stdx",
- "ra_ap_toolchain",
- "rustc-hash 2.1.3",
- "semver",
- "serde",
- "serde_derive",
- "serde_json",
- "toml",
- "tracing",
- "triomphe",
-]
-
-[[package]]
 name = "ra_ap_span"
 version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2007,24 +2009,6 @@ dependencies = [
  "ra_ap_syntax",
  "ra_ap_tt",
  "rustc-hash 2.1.3",
-]
-
-[[package]]
-name = "ra_ap_test_fixture"
-version = "0.0.370"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4125f966d00602f7927701e00263320845eab5db83744a8bf0f62f2ad5d41477"
-dependencies = [
- "ra_ap_base_db",
- "ra_ap_cfg",
- "ra_ap_hir_expand",
- "ra_ap_intern",
- "ra_ap_paths",
- "ra_ap_span",
- "ra_ap_stdx",
- "ra_ap_test_utils",
- "ra_ap_tt",
- "triomphe",
 ]
 
 [[package]]
