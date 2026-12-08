@@ -767,6 +767,13 @@ fn patch_op_queue_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    let build = item("GlobalState::fetch_build_data");
+    source
+        .select(build.clone())?
+        .add_parameter("build: crate::shared_analyzer::BuildRequest")?;
+    source
+        .select(build.call("ProjectWorkspace::run_all_build_scripts"))?
+        .forward("crate::shared_analyzer::BuildRequest::run", &["&build"])?;
     let switch = item("GlobalState::switch_workspaces");
     source
         .select(switch.clone().binding("watch").value())?

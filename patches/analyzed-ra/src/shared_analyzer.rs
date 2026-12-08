@@ -1,3 +1,6 @@
+#[path = "shared_analyzer/build.rs"]
+mod build;
+pub(crate) use build::BuildRequest;
 #[path = "shared_analyzer/loader.rs"]
 mod loader;
 #[path = "shared_analyzer/roots.rs"]
@@ -130,8 +133,8 @@ enum SharedAnalyzerWorkspaceLoadEvent {
     Finished,
 }
 
-struct SharedAnalyzerWorkspaceLoad {
-    result: Mutex<Option<Result<usize, String>>>,
+struct SharedAnalyzerWorkspaceLoad<T = usize> {
+    result: Mutex<Option<Result<T, String>>>,
     listeners: Mutex<Vec<crossbeam_channel::Sender<SharedAnalyzerWorkspaceLoadEvent>>>,
     ready: Condvar,
 }
@@ -1161,7 +1164,7 @@ fn release_world_state(
         .flatten()
 }
 
-impl SharedAnalyzerWorkspaceLoad {
+impl<T: Clone> SharedAnalyzerWorkspaceLoad<T> {
     fn new() -> Self {
         Self {
             result: Mutex::new(None),
@@ -1199,7 +1202,7 @@ impl SharedAnalyzerWorkspaceLoad {
         }
     }
 
-    fn finish(&self, result: anyhow::Result<usize>) {
+    fn finish(&self, result: anyhow::Result<T>) {
         if let Ok(mut slot) = self.result.lock() {
             *slot = Some(result.map_err(|error| format!("{error:#}")));
             if let Ok(mut listeners) = self.listeners.lock() {
@@ -1211,7 +1214,7 @@ impl SharedAnalyzerWorkspaceLoad {
         }
     }
 
-    fn wait(&self) -> anyhow::Result<usize> {
+    fn wait(&self) -> anyhow::Result<T> {
         let mut slot = self.result.lock().map_err(|error| {
             anyhow::format_err!("shared analyzer load mutex is poisoned: {error}")
         })?;
@@ -1220,7 +1223,7 @@ impl SharedAnalyzerWorkspaceLoad {
             if let Some(result) = &*slot {
                 return result
                     .as_ref()
-                    .copied()
+                    .cloned()
                     .map_err(|error| anyhow::format_err!("{error}"));
             }
             slot = self.ready.wait(slot).map_err(|error| {
@@ -1233,7 +1236,7 @@ impl SharedAnalyzerWorkspaceLoad {
         &self,
         receiver: crossbeam_channel::Receiver<SharedAnalyzerWorkspaceLoadEvent>,
         progress: &(dyn Fn(String) + Sync),
-    ) -> anyhow::Result<usize> {
+    ) -> anyhow::Result<T> {
         while let Ok(event) = receiver.recv() {
             match event {
                 SharedAnalyzerWorkspaceLoadEvent::Progress(message) => progress(message),
@@ -3397,6 +3400,7 @@ impl SharedProcMacroPools {
 }
 
 struct LoadedWorkspace {
+    build_inputs: Arc<()>,
     immutable: Vec<vfs::loader::Entry>,
     crates: FxHashMap<ide::Crate, Revision>,
     summary: WorkspaceSummary,
@@ -3673,6 +3677,7 @@ fn proc_macro_loading_error(error: impl ToString) -> ProcMacroLoadingError {
 }
 
 struct SharedWorld {
+    build_scripts: build::BuildScripts,
     watcher: OnceLock<Arc<loader::Disk>>,
     external_files: BTreeMap<VfsPath, (Option<String>, Option<LineEndings>)>,
     access: Arc<SharedWorldAccess>,
@@ -3707,6 +3712,7 @@ impl SharedWorld {
         );
 
         Self {
+            build_scripts: Default::default(),
             watcher: OnceLock::new(),
             external_files: Default::default(),
             access: Arc::new(SharedWorldAccess::default()),
@@ -4329,6 +4335,7 @@ impl SharedWorld {
 
         (
             LoadedWorkspace {
+                build_inputs: Arc::new(()),
                 immutable: loaded.loaded.immutable,
                 crates: Default::default(),
                 summary: loaded.summary,
@@ -4596,6 +4603,9 @@ impl SharedWorld {
         let changed =
             line_endings_changed || self.host.raw_database().nonce_and_revision().1 != revision;
         if changed {
+            for &i in &changed_workspaces {
+                self.loaded_workspaces[i].build_inputs = Arc::new(());
+            }
             if self
                 .session_overlays
                 .values()

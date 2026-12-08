@@ -705,7 +705,13 @@ impl GlobalState {
         } else {
             self.build_data_rebuild_id = None;
         }
-        self._fetch_build_data(cause);
+        self._fetch_build_data(
+            cause,
+            self.shared.build_request(
+                &self.workspaces,
+                self.reload_pending || self.rebuilding_proc_macros.is_some(),
+            ),
+        );
     }
 
     pub(crate) fn finish_proc_macros(
