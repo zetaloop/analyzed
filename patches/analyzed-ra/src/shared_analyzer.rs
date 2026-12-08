@@ -88,6 +88,7 @@ pub struct SharedAnalyzerRegistry {
 
 #[derive(Default)]
 struct SharedAnalyzerRegistryState {
+    waiters: Vec<ReadyNotification>,
     worlds: FxHashMap<SharedAnalyzerWorldKey, SharedAnalyzerWorldEntry>,
     views: FxHashMap<SharedAnalyzerBackendKey, SharedAnalyzerViewEntry>,
     loads: FxHashMap<SharedAnalyzerWorkspaceLoadKey, Arc<SharedAnalyzerWorkspaceLoad>>,
@@ -759,39 +760,6 @@ impl SharedAnalyzerRegistry {
             .any(|pending| Arc::ptr_eq(pending, operation)))
     }
 
-    fn wait_normal_operation_ready(
-        &self,
-        key: &SharedAnalyzerWorldKey,
-        operation: &Arc<SharedAnalyzerReload>,
-    ) -> anyhow::Result<()> {
-        loop {
-            let active = {
-                let state = self.state()?;
-                if !state.normal_operations.get(key).is_some_and(|operations| {
-                    operations.iter().any(|item| Arc::ptr_eq(item, operation))
-                }) {
-                    anyhow::bail!("shared normal operation is no longer registered");
-                }
-                state
-                    .operations
-                    .get(key)
-                    .and_then(|queue| queue.front())
-                    .map(|(_, active)| Arc::clone(active))
-            };
-            let Some(active) = active else {
-                return Ok(());
-            };
-            if active
-                .pending_normal_operations
-                .iter()
-                .any(|pending| Arc::ptr_eq(pending, operation))
-            {
-                return Ok(());
-            }
-            let _ = active.wait();
-        }
-    }
-
     fn finish_normal_operation(
         &self,
         key: &SharedAnalyzerBackendKey,
@@ -815,6 +783,7 @@ impl SharedAnalyzerRegistry {
         if operations.is_empty() {
             state.normal_operations.remove(&key.shared_world);
         }
+        state.wake_waiters();
         true
     }
 
@@ -856,6 +825,7 @@ impl SharedAnalyzerRegistry {
         if queue.is_empty() {
             state.operations.remove(&key.shared_world);
         }
+        state.wake_waiters();
         true
     }
 
@@ -885,6 +855,7 @@ impl SharedAnalyzerRegistry {
         if queue.is_empty() {
             state.operations.remove(&key.shared_world);
         }
+        state.wake_waiters();
     }
 
     fn release_world(&self, key: &SharedAnalyzerWorldKey) {
@@ -1247,23 +1218,65 @@ impl<T: Clone> SharedAnalyzerWorkspaceLoad<T> {
     }
 }
 
+struct ReadyNotification {
+    waiter: SharedAnalyzerOperationWaiter,
+    sender: crossbeam_channel::Sender<crate::main_loop::Task>,
+    task: crate::main_loop::Task,
+}
+
 impl SharedAnalyzerOperationWaiter {
-    pub(crate) fn wait(self) -> anyhow::Result<()> {
-        let Some(registry) = self.registry.upgrade() else {
-            return Ok(());
-        };
-        let result = match self.kind {
-            SharedAnalyzerOperationKind::Explicit => {
-                registry.wait_operation_ready(&self.world, &self.operation)
-            }
-            SharedAnalyzerOperationKind::Normal => {
-                registry.wait_normal_operation_ready(&self.world, &self.operation)
-            }
-        };
-        if result.is_ok() {
-            self.operation.turn_ready.store(true, Ordering::SeqCst);
+    pub(crate) fn notify(
+        self,
+        sender: &crossbeam_channel::Sender<crate::main_loop::Task>,
+        task: crate::main_loop::Task,
+    ) {
+        if let Some(registry) = self.registry.upgrade() {
+            let mut state = registry.state.lock().unwrap();
+            state.waiters.push(ReadyNotification {
+                waiter: self,
+                sender: sender.clone(),
+                task,
+            });
+            state.wake_waiters();
         }
-        result
+    }
+}
+impl SharedAnalyzerRegistryState {
+    fn wake_waiters(&mut self) {
+        let deferred = std::mem::take(&mut self.waiters);
+        for notification in deferred {
+            let waiter = &notification.waiter;
+            let op = &waiter.operation;
+            if op.finished() {
+                continue;
+            }
+            let head = self
+                .operations
+                .get(&waiter.world)
+                .and_then(|q| q.front())
+                .map(|(_, op)| op);
+            let ready = match waiter.kind {
+                SharedAnalyzerOperationKind::Explicit => {
+                    head.is_some_and(|h| Arc::ptr_eq(h, op))
+                        && op
+                            .pending_loads
+                            .iter()
+                            .all(|l| l.result.lock().unwrap().is_some())
+                        && op.pending_normal_operations.iter().all(|o| o.finished())
+                }
+                SharedAnalyzerOperationKind::Normal => head.is_none_or(|h| {
+                    h.pending_normal_operations
+                        .iter()
+                        .any(|o| Arc::ptr_eq(o, op))
+                }),
+            };
+            if ready {
+                op.turn_ready.store(true, Ordering::SeqCst);
+                _ = notification.sender.send(notification.task);
+            } else {
+                self.waiters.push(notification);
+            }
+        }
     }
 }
 
@@ -1369,14 +1382,15 @@ impl SharedAnalyzerReload {
 
 impl SharedAnalyzerWorkspaceLoadGuard<'_> {
     fn complete(mut self, result: anyhow::Result<usize>) {
-        self.remove();
         self.load.finish(result);
+        self.remove();
         self.completed = true;
     }
 
     fn remove(&self) {
         if let Ok(mut state) = self.registry.state.lock() {
             state.loads.remove(self.key);
+            state.wake_waiters();
         }
     }
 }
@@ -1386,9 +1400,9 @@ impl Drop for SharedAnalyzerWorkspaceLoadGuard<'_> {
         if self.completed {
             return;
         }
-        self.remove();
         self.load
             .finish(Err(anyhow::format_err!("workspace load was abandoned")));
+        self.remove();
     }
 }
 

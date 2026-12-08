@@ -23,14 +23,10 @@ pub(crate) fn handle_workspace_reload(state: &mut GlobalState, _: ()) -> anyhow:
         return Ok(());
     };
     state.proc_macro_clients = Arc::from_iter([]);
-    state
-        .task_pool
-        .handle
-        .spawn_with_sender(ThreadIntent::Worker, move |sender| {
-            if waiter.wait().is_ok() {
-                _ = sender.send(Task::SharedReloadReady(operation));
-            }
-        });
+    waiter.notify(
+        &state.task_pool.handle.sender,
+        Task::SharedReloadReady(operation),
+    );
     Ok(())
 }
 
@@ -58,13 +54,10 @@ impl GlobalState {
             .shared
             .rebuild_waiter()
             .expect("shared rebuild was registered");
-        self.task_pool
-            .handle
-            .spawn_with_sender(ThreadIntent::Worker, move |sender| {
-                if waiter.wait().is_ok() {
-                    _ = sender.send(Task::SharedRebuildReady(operation));
-                }
-            });
+        waiter.notify(
+            &self.task_pool.handle.sender,
+            Task::SharedRebuildReady(operation),
+        );
         tracing::debug!(%cause, "queued shared proc-macro rebuild");
     }
 
@@ -681,13 +674,10 @@ impl GlobalState {
                         .shared
                         .normal_waiter()
                         .expect("shared normal operation was registered");
-                    self.task_pool
-                        .handle
-                        .spawn_with_sender(ThreadIntent::Worker, move |sender| {
-                            if waiter.wait().is_ok() {
-                                _ = sender.send(Task::SharedBuildDataReady(cause, operation));
-                            }
-                        });
+                    waiter.notify(
+                        &self.task_pool.handle.sender,
+                        Task::SharedBuildDataReady(cause, operation),
+                    );
                     return;
                 }
                 Err(error) => {
@@ -838,13 +828,10 @@ impl GlobalState {
                         .shared
                         .normal_waiter()
                         .expect("shared normal operation was registered");
-                    self.task_pool
-                        .handle
-                        .spawn_with_sender(ThreadIntent::Worker, move |sender| {
-                            if waiter.wait().is_ok() {
-                                _ = sender.send(Task::SharedProcMacrosReady(cause, operation));
-                            }
-                        });
+                    waiter.notify(
+                        &self.task_pool.handle.sender,
+                        Task::SharedProcMacrosReady(cause, operation),
+                    );
                     return;
                 }
                 Err(error) => {
