@@ -8,10 +8,35 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_load_cargo_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    let folders = item("ProjectFolders::new");
+    for binding in ["roots", "uncovered_ws_roots"] {
+        source
+            .select(
+                folders
+                    .clone()
+                    .binding(binding)
+                    .value()
+                    .call("iter")
+                    .references("workspaces"),
+            )?
+            .set_value("workspaces.clone()")?;
+    }
+    source
+        .select(
+            folders
+                .clone()
+                .for_loop()
+                .condition()
+                .call("iter")
+                .references("workspaces"),
+        )?
+        .set_value("workspaces")?;
+    source.select(folders)?.set_signature(
+        "pub fn from_workspaces<'a>(workspaces: impl Iterator<Item = &'a ProjectWorkspace> + Clone, global_excludes: &[AbsPathBuf], user_config_dir_path: Option<&AbsPath>) -> ProjectFolders",
+    )?;
     for path in [
         "ide_db::base_db::CrateBuilderId",
         "ide_db::base_db::ProcMacroPaths",
-        "vfs::file_set::FileSet",
     ] {
         source.select(root())?.add_use(&format!("use {path};"))?;
     }
@@ -25,7 +50,6 @@ fn patch_load_cargo_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         "collect_proc_macros",
         "load_workspace_change",
         "source_root_for_path",
-        "source_roots_for_files",
         "workspace_source_root_config",
     ] {
         source

@@ -1,5 +1,15 @@
 use super::*;
 
+impl ProjectFolders {
+    pub fn new(
+        workspaces: &[ProjectWorkspace],
+        global_excludes: &[AbsPathBuf],
+        user_config_dir_path: Option<&AbsPath>,
+    ) -> Self {
+        Self::from_workspaces(workspaces.iter(), global_excludes, user_config_dir_path)
+    }
+}
+
 pub type ProcMacroLoad = (CrateBuilderId, ProcMacroLoadResult);
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -13,12 +23,10 @@ pub struct WorkspaceLoad {
     pub crate_graph: CrateGraphBuilder,
     pub proc_macro_paths: ProcMacroPaths,
     pub proc_macros: Vec<ProcMacroLoad>,
-    pub source_roots: Vec<SourceRoot>,
     pub source_root_config: SourceRootConfig,
     pub vfs: vfs::Vfs,
     pub file_id_map: FxHashMap<FileId, FileId>,
     pub file_texts: Vec<(FileId, Option<String>)>,
-    pub source_root_parent_map: FxHashMap<SourceRootId, SourceRootId>,
     pub proc_macro_server: Option<Result<ProcMacroClient, ProcMacroLoadingError>>,
 }
 
@@ -64,7 +72,6 @@ pub fn load_workspace_change(
     );
     let project_folders = ProjectFolders::new(std::slice::from_ref(&ws), &[], None);
     let source_root_config = project_folders.source_root_config;
-    let source_root_parent_map = source_root_config.source_root_parent_map();
     loader.set_config(vfs::loader::Config {
         load: project_folders.load,
         watch: vec![],
@@ -77,22 +84,14 @@ pub fn load_workspace_change(
         let file_id = analyzed_file_id(file_id, path, &mut file_id_map, &mut allocate_file_id);
         file_texts.push((file_id, text));
     });
-    let source_roots = source_root_config
-        .partition(&vfs)
-        .into_iter()
-        .map(|root| analyzed_source_root(root, &mut file_id_map, &mut allocate_file_id))
-        .collect();
-
     Ok(WorkspaceLoad {
         crate_graph,
         proc_macro_paths,
         proc_macros,
-        source_roots,
         source_root_config,
         vfs,
         file_id_map,
         file_texts,
-        source_root_parent_map,
         proc_macro_server,
     })
 }
@@ -106,25 +105,6 @@ pub fn source_root_for_path(config: &SourceRootConfig, path: &VfsPath) -> Option
         .fsc
         .classify_path(path)
         .map(|index| !config.local_filesets.contains(&(index as u64)))
-}
-
-pub fn source_roots_for_files(
-    config: &SourceRootConfig,
-    files: impl IntoIterator<Item = (FileId, VfsPath)>,
-) -> Vec<SourceRoot> {
-    let mut vfs = vfs::Vfs::default();
-    let mut file_id_map = FxHashMap::default();
-    for (file_id, path) in files {
-        vfs.set_file_contents(path.clone(), Some(Vec::new()));
-        let (vfs_file_id, _) = vfs.file_id(&path).expect("source-root file must exist");
-        file_id_map.insert(vfs_file_id, file_id);
-    }
-
-    config
-        .partition(&vfs)
-        .into_iter()
-        .map(|root| analyzed_source_root(root, &mut file_id_map, &mut |file_id, _| file_id))
-        .collect()
 }
 
 fn log_proc_macro_server(
@@ -200,26 +180,4 @@ fn analyzed_file_id(
     *file_id_map
         .entry(file_id)
         .or_insert_with(|| allocate_file_id(file_id, path))
-}
-
-fn analyzed_source_root(
-    root: SourceRoot,
-    file_id_map: &mut FxHashMap<FileId, FileId>,
-    allocate_file_id: &mut impl FnMut(FileId, &VfsPath) -> FileId,
-) -> SourceRoot {
-    let mut file_set = FileSet::default();
-    for file_id in root.iter() {
-        let path = root
-            .path_for_file(&file_id)
-            .expect("source root file must have a path")
-            .clone();
-        let mapped_file_id = analyzed_file_id(file_id, &path, file_id_map, allocate_file_id);
-        file_set.insert(mapped_file_id, path);
-    }
-
-    if root.is_library {
-        SourceRoot::new_library(file_set)
-    } else {
-        SourceRoot::new_local(file_set)
-    }
 }

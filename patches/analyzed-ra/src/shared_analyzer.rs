@@ -1,3 +1,6 @@
+#[path = "shared_analyzer/roots.rs"]
+mod roots;
+
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque, hash_map::Entry},
     env, fmt,
@@ -23,7 +26,7 @@ use ide_db::{
 use load_cargo::{
     LoadCargoConfig, ProcMacroLoad, ProcMacroLoadState, ProcMacroServerChoice, SourceRootConfig,
     WorkspaceLoad, collect_proc_macros, load_workspace_change, source_root_for_path,
-    source_roots_for_files, workspace_source_root_config,
+    workspace_source_root_config,
 };
 use lsp_types::Uri;
 use proc_macro_api::client::ProcMacroClient;
@@ -3346,7 +3349,6 @@ struct WorkspaceUpdate {
 }
 
 struct LoadedWorkspaceInput {
-    source_roots: Vec<SourceRoot>,
     source_root_config: SourceRootConfig,
     crate_graph: CrateGraphBuilder,
     proc_macro_paths: ProcMacroPaths,
@@ -3749,7 +3751,8 @@ struct SharedWorld {
     loaded_workspaces: Vec<LoadedWorkspace>,
     workspace_indexes: BTreeMap<String, usize>,
     base_crates: Vec<ide::Crate>,
-    base_max_source_root: Option<u32>,
+    roots: roots::WorldRoots,
+    base_root_count: usize,
     session_overlays: BTreeMap<u64, ActiveSessionOverlay>,
     free_overlay_files: BTreeMap<String, Vec<FileId>>,
     workspace_updates: BTreeMap<u64, WorkspaceUpdate>,
@@ -3780,7 +3783,8 @@ impl SharedWorld {
             loaded_workspaces: Vec::new(),
             workspace_indexes: BTreeMap::new(),
             base_crates: Vec::new(),
-            base_max_source_root: None,
+            roots: Default::default(),
+            base_root_count: 0,
             session_overlays: BTreeMap::new(),
             free_overlay_files: BTreeMap::new(),
             workspace_updates: BTreeMap::new(),
@@ -3987,16 +3991,6 @@ impl SharedWorld {
             let loaded = &mut self.loaded_workspaces[prepared.index];
             loaded.workspace = prepared.workspace;
             loaded.input.source_root_config = prepared.source_root_config;
-            loaded.input.source_roots = source_roots_for_files(
-                &loaded.input.source_root_config,
-                loaded
-                    ._vfs
-                    .iter()
-                    .filter(|(file_id, _)| loaded._vfs.exists(*file_id))
-                    .map(|(file_id, path)| (file_id, path.clone())),
-            );
-            loaded.source_root_parent_map =
-                loaded.input.source_root_config.source_root_parent_map();
             loaded.input.crate_graph = prepared.crate_graph;
             loaded.input.proc_macro_paths = prepared.proc_macro_paths;
             loaded.input.proc_macros = prepared.proc_macros;
@@ -4408,7 +4402,6 @@ impl SharedWorld {
         let files = LoadedWorkspaceFiles::from_vfs(&loaded.loaded.vfs, &loaded.loaded.file_id_map);
         let file_texts = loaded.loaded.file_texts;
         let line_endings = Arc::new(loaded.line_endings);
-        let source_root_parent_map = loaded.loaded.source_root_parent_map.into_iter().collect();
 
         (
             LoadedWorkspace {
@@ -4419,7 +4412,6 @@ impl SharedWorld {
                 )),
                 workspace: loaded.workspace,
                 input: LoadedWorkspaceInput {
-                    source_roots: loaded.loaded.source_roots,
                     source_root_config: loaded.loaded.source_root_config,
                     crate_graph: loaded.loaded.crate_graph,
                     proc_macro_paths: loaded.loaded.proc_macro_paths,
@@ -4429,7 +4421,7 @@ impl SharedWorld {
                 },
                 _vfs: Arc::new(files),
                 line_endings,
-                source_root_parent_map,
+                source_root_parent_map: Default::default(),
                 proc_macro_client: loaded.proc_macro_client,
             },
             file_texts,
@@ -4453,19 +4445,11 @@ impl SharedWorld {
             }
         }
 
-        workspace.input.source_roots = source_roots_for_files(
-            &workspace.input.source_root_config,
-            files
-                .iter()
-                .filter(|(file_id, _)| files.exists(*file_id))
-                .map(|(file_id, path)| (file_id, path.clone())),
-        );
         workspace.summary.files = files.files_by_id.len();
     }
 
     fn apply_base_inputs(&mut self, file_texts: Vec<(FileId, Option<String>)>) {
         let mut change = ChangeWithProcMacros::default();
-        let mut source_roots = Vec::new();
         let mut crate_graph = CrateGraphBuilder::default();
         let mut proc_macros = ProcMacrosBuilder::default();
         let mut workspace_crates = Vec::with_capacity(self.loaded_workspaces.len());
@@ -4475,7 +4459,6 @@ impl SharedWorld {
             .iter()
             .map(|workspace| &workspace.input)
         {
-            source_roots.extend(input.source_roots.iter().cloned());
             let mut proc_macro_paths = ProcMacroPaths::default();
             let crate_id_map = crate_graph.extend(input.crate_graph.clone(), &mut proc_macro_paths);
             for (crate_id, proc_macro) in &input.proc_macros {
@@ -4492,7 +4475,9 @@ impl SharedWorld {
             change.change_file(file_id, text);
         }
 
-        self.apply_source_roots(source_roots);
+        let roots = self.roots.configure(&mut self.loaded_workspaces);
+        self.base_root_count = roots.len();
+        self.apply_source_roots(roots);
         let ids = self.apply_crate_graph(change);
         for (workspace, builders) in self.loaded_workspaces.iter_mut().zip(workspace_crates) {
             workspace.crates = builders.values().map(|id| ids[id]).collect();
@@ -4566,8 +4551,7 @@ impl SharedWorld {
         let mut change = ChangeWithProcMacros::default();
         let mut applied = false;
         let mut line_endings_changed = false;
-        let mut source_roots_changed = false;
-        let mut affected_workspaces = BTreeSet::new();
+        let mut membership = BTreeMap::<SourceRootId, BTreeMap<FileId, Option<VfsPath>>>::new();
         let mut changed_workspaces = BTreeSet::new();
 
         for (normalized_path, file) in files {
@@ -4607,7 +4591,10 @@ impl SharedWorld {
                             file.exists,
                         );
                     }
-                    affected_workspaces.insert(index);
+                    membership
+                        .entry(self.roots.slot(&normalized_path))
+                        .or_default()
+                        .insert(file_id, file.exists.then(|| path.clone()));
                 }
                 if workspace.line_endings.get(&file_id).copied() != file.line_endings {
                     let endings = Arc::make_mut(&mut workspace.line_endings);
@@ -4623,33 +4610,23 @@ impl SharedWorld {
             applied = true;
         }
 
-        for index in affected_workspaces {
-            let workspace = &mut self.loaded_workspaces[index];
-            let roots = source_roots_for_files(
-                &workspace.input.source_root_config,
-                workspace
-                    ._vfs
-                    .iter()
-                    .filter(|(file_id, _)| workspace._vfs.exists(*file_id))
-                    .map(|(file_id, path)| (file_id, path.clone())),
-            );
-            if workspace.input.source_roots != roots {
-                workspace.input.source_roots = roots;
-                workspace.source_root_parent_map =
-                    workspace.input.source_root_config.source_root_parent_map();
-                source_roots_changed = true;
+        for (root_id, files) in membership {
+            let current = &self.applied_source_roots[root_id.0 as usize];
+            let mut set = FileSet::default();
+            for id in current.iter().filter(|id| !files.contains_key(id)) {
+                set.insert(id, current.path_for_file(&id).unwrap().clone());
             }
-        }
-
-        if source_roots_changed {
-            let roots = self
-                .loaded_workspaces
-                .iter()
-                .flat_map(|workspace| workspace.input.source_roots.iter().cloned())
-                .collect::<Vec<_>>();
-            self.apply_source_roots(roots.clone());
-            change.set_roots(roots);
-            applied = true;
+            for (id, path) in files {
+                if let Some(path) = path {
+                    set.insert(id, path);
+                }
+            }
+            let root = if current.is_library {
+                SourceRoot::new_library(set)
+            } else {
+                SourceRoot::new_local(set)
+            };
+            self.apply_source_root(root_id.0 as usize, root);
         }
         if applied {
             self.host.apply_change(change);
@@ -4665,11 +4642,9 @@ impl SharedWorld {
                 self.recone_session_overlays()?;
             }
             self.inputs_changed(|view| {
-                source_roots_changed
-                    || view
-                        .workspace_indexes
-                        .iter()
-                        .any(|index| changed_workspaces.contains(index))
+                view.workspace_indexes
+                    .iter()
+                    .any(|index| changed_workspaces.contains(index))
             });
         }
         Ok(changed)
@@ -4702,34 +4677,10 @@ impl SharedWorld {
         }
 
         for (index, root) in roots.into_iter().enumerate() {
-            let root_id = SourceRootId(index as u32);
-            let previous = self.applied_source_roots.get(index);
-            if previous == Some(&root) {
-                continue;
-            }
-
-            let durability = if root.is_library {
-                Durability::MEDIUM
-            } else {
-                Durability::LOW
-            };
-            for file_id in root.iter() {
-                if previous.is_none_or(|previous| previous.path_for_file(&file_id).is_none()) {
-                    db.set_file_source_root_with_durability(file_id, root_id, durability);
-                }
-            }
-            db.set_source_root_with_durability(
-                root_id,
-                triomphe::Arc::new(root.clone()),
-                durability,
-            );
-            if index < self.applied_source_roots.len() {
-                self.applied_source_roots[index] = root;
-            } else {
-                self.applied_source_roots.push(root);
-            }
+            self.apply_source_root(index, root);
         }
 
+        let db = self.host.raw_database_mut();
         if self.applied_local_roots != local_roots {
             LocalRoots::get(db).set_roots(db).to(local_roots.clone());
             self.applied_local_roots = local_roots;
@@ -4739,6 +4690,32 @@ impl SharedWorld {
                 .set_roots(db)
                 .to(library_roots.clone());
             self.applied_library_roots = library_roots;
+        }
+    }
+
+    fn apply_source_root(&mut self, index: usize, root: SourceRoot) {
+        let db = self.host.raw_database_mut();
+        let root_id = SourceRootId(index as u32);
+        let previous = self.applied_source_roots.get(index);
+        if previous == Some(&root) {
+            return;
+        }
+
+        let durability = if root.is_library {
+            Durability::MEDIUM
+        } else {
+            Durability::LOW
+        };
+        for file_id in root.iter() {
+            if previous.is_none_or(|previous| previous.path_for_file(&file_id).is_none()) {
+                db.set_file_source_root_with_durability(file_id, root_id, durability);
+            }
+        }
+        db.set_source_root_with_durability(root_id, triomphe::Arc::new(root.clone()), durability);
+        if index < self.applied_source_roots.len() {
+            self.applied_source_roots[index] = root;
+        } else {
+            self.applied_source_roots.push(root);
         }
     }
 
@@ -4868,23 +4845,9 @@ impl SharedWorld {
         &self,
         workspaces: &[usize],
     ) -> FxHashMap<SourceRootId, SourceRootId> {
-        let mut map = FxHashMap::default();
-        let mut offset = 0;
-        for (index, workspace) in self.loaded_workspaces.iter().enumerate() {
-            if workspaces.contains(&index) {
-                map.extend(workspace.source_root_parent_map.iter().map(
-                    |(&source_root, &parent)| {
-                        (
-                            SourceRootId(source_root.0 + offset),
-                            SourceRootId(parent.0 + offset),
-                        )
-                    },
-                ));
-            }
-            offset += workspace.input.source_roots.len() as u32;
-        }
-
-        map
+        self.loaded_workspaces_in(workspaces)
+            .flat_map(|ws| ws.source_root_parent_map.iter().map(|(&a, &b)| (a, b)))
+            .collect()
     }
 
     pub(crate) fn source_root_for_path(
@@ -4892,54 +4855,17 @@ impl SharedWorld {
         workspaces: &[usize],
         path: &VfsPath,
     ) -> Option<(SourceRootId, bool)> {
-        let source_path = path;
-        let normalized_path = normalize_vfs_path(path);
-        if let Some(file_id) = self
-            .base_file(workspaces, &normalized_path)
-            .filter(|&file_id| self.base_file_exists(workspaces, file_id))
-        {
-            let db = self.host.raw_database();
-            let source_root_id = db.file_source_root(file_id).source_root_id(db);
-            let source_root = db.source_root(source_root_id).source_root(db);
-            return Some((source_root_id, source_root.is_library));
-        }
-
-        let path = normalized_path.to_string();
-        let mut best = None::<(usize, SourceRootId, bool)>;
-        for workspace in self.loaded_workspaces_in(workspaces) {
-            let Some(is_library) =
-                source_root_for_path(&workspace.input.source_root_config, source_path).or_else(
-                    || source_root_for_path(&workspace.input.source_root_config, &normalized_path),
-                )
-            else {
-                continue;
-            };
-            for (&file_id, file) in &workspace._vfs.files_by_id {
-                if !file.exists {
-                    continue;
-                }
-                let db = self.host.raw_database();
-                let source_root_id = db.file_source_root(file_id).source_root_id(db);
-                let source_root = db.source_root(source_root_id).source_root(db);
-                if source_root.is_library != is_library {
-                    continue;
-                }
-                let len = common_path_prefix_len(&path, &file.key);
-                if len == 0 {
-                    continue;
-                }
-
-                let replace = match best {
-                    Some((best_len, _, _)) => len > best_len,
-                    None => true,
-                };
-                if replace {
-                    best = Some((len, source_root_id, source_root.is_library));
-                }
-            }
-        }
-
-        best.map(|(_, source_root_id, is_library)| (source_root_id, is_library))
+        let path = normalize_vfs_path(path);
+        self.loaded_workspaces_in(workspaces).find_map(|workspace| {
+            source_root_for_path(&workspace.input.source_root_config, &path)
+                .or_else(|| {
+                    let file = workspace._vfs.file_id(&path.to_string())?;
+                    workspace._vfs.exists(file).then(|| {
+                        self.applied_source_roots[self.roots.slot(&path).0 as usize].is_library
+                    })
+                })
+                .map(|library| (self.roots.slot(&path), library))
+        })
     }
 
     fn can_update_session_overlay(
@@ -5357,17 +5283,7 @@ impl SharedWorld {
 
     fn overlay_source_roots(&self) -> anyhow::Result<Vec<SourceRoot>> {
         let db = self.host.raw_database();
-        let mut roots = match self.base_max_source_root {
-            Some(max_base_root) => (0..=max_base_root)
-                .map(|index| {
-                    db.source_root(SourceRootId(index))
-                        .source_root(db)
-                        .as_ref()
-                        .clone()
-                })
-                .collect::<Vec<_>>(),
-            None => Vec::new(),
-        };
+        let mut roots = self.applied_source_roots[..self.base_root_count].to_vec();
 
         for overlay in self.session_overlays.values() {
             let mut files_by_root = BTreeMap::<SourceRootId, FileSet>::new();
@@ -5510,17 +5426,6 @@ impl SharedWorld {
             .copied()
             .filter(|krate| !overlay_files.contains(&krate.data(db).root_file_id))
             .collect();
-
-        self.base_max_source_root = None;
-        for workspace in &self.loaded_workspaces {
-            for (file_id, _) in workspace._vfs.iter() {
-                let source_root = db.file_source_root(file_id).source_root_id(db);
-                self.base_max_source_root = Some(
-                    self.base_max_source_root
-                        .map_or(source_root.0, |max| max.max(source_root.0)),
-                );
-            }
-        }
     }
 
     fn session_visible_crate_roots(
