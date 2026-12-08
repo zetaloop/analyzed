@@ -973,8 +973,8 @@ dependencies = [
  "override-cfg",
  "override-span",
  "override-syntax",
- "ra_ap_intern",
- "ra_ap_vfs",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_vfs 0.0.369",
  "rustc-hash 2.1.3",
  "salsa",
  "semver",
@@ -990,7 +990,7 @@ checksum = "8bbbe2b1ed4194aa3fb2c46d6a4a61adead5acc1ef95afb6a43bf832170cf3e4"
 dependencies = [
  "override-syntax",
  "override-tt",
- "ra_ap_intern",
+ "ra_ap_intern 0.0.369",
  "rustc-hash 2.1.3",
  "tracing",
 ]
@@ -1024,8 +1024,8 @@ dependencies = [
  "override-syntax",
  "override-tt",
  "ra-ap-rustc_type_ir",
- "ra_ap_intern",
- "ra_ap_stdx",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "salsa",
  "serde_json",
@@ -1059,8 +1059,8 @@ dependencies = [
  "override-tt",
  "ra-ap-rustc_abi",
  "ra-ap-rustc_type_ir",
- "ra_ap_intern",
- "ra_ap_stdx",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "rustc_apfloat",
  "salsa",
@@ -1087,8 +1087,8 @@ dependencies = [
  "override-syntax",
  "override-syntax-bridge",
  "override-tt",
- "ra_ap_intern",
- "ra_ap_stdx",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "salsa",
  "smallvec",
@@ -1117,9 +1117,9 @@ dependencies = [
  "ra-ap-rustc_ast_ir",
  "ra-ap-rustc_pattern_analysis",
  "ra-ap-rustc_type_ir",
- "ra_ap_intern",
- "ra_ap_macros",
- "ra_ap_stdx",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_macros 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "rustc_apfloat",
  "salsa",
@@ -1155,9 +1155,9 @@ dependencies = [
  "ra-ap-rustc_index",
  "ra-ap-rustc_next_trait_solver",
  "ra-ap-rustc_type_ir",
- "ra_ap_intern",
- "ra_ap_macros",
- "ra_ap_stdx",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_macros 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "rustc_apfloat",
  "salsa",
@@ -1194,8 +1194,8 @@ dependencies = [
  "override-span",
  "override-syntax-bridge",
  "override-tt",
- "ra_ap_intern",
- "ra_ap_stdx",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "salsa",
  "smallvec",
@@ -1209,8 +1209,8 @@ checksum = "0b1092d5f6234ac04e15d97d0d70f05245c1688e9f11e7ea092c8e1b897a896e"
 dependencies = [
  "drop_bomb",
  "override-lexer",
- "ra_ap_edition",
- "ra_ap_stdx",
+ "ra_ap_edition 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-literal-escaper",
  "tracing",
  "winnow 0.7.15",
@@ -1225,8 +1225,8 @@ dependencies = [
  "hashbrown 0.17.2",
  "la-arena",
  "override-syntax",
- "ra_ap_stdx",
- "ra_ap_vfs",
+ "ra_ap_stdx 0.0.369",
+ "ra_ap_vfs 0.0.369",
  "rustc-hash 2.1.3",
  "salsa",
  "text-size",
@@ -1242,7 +1242,7 @@ dependencies = [
  "itertools",
  "override-lexer",
  "override-parser",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.369",
  "rowan",
  "rustc-hash 2.1.3",
  "rustc-literal-escaper",
@@ -1262,8 +1262,8 @@ dependencies = [
  "override-span",
  "override-syntax",
  "override-tt",
- "ra_ap_intern",
- "ra_ap_stdx",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
 ]
 
@@ -1276,8 +1276,8 @@ dependencies = [
  "arrayvec",
  "override-lexer",
  "override-span",
- "ra_ap_intern",
- "ra_ap_stdx",
+ "ra_ap_intern 0.0.369",
+ "ra_ap_stdx 0.0.369",
  "rustc-hash 2.1.3",
  "text-size",
 ]
@@ -1591,18 +1591,18 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_base_db"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b56ed3058f20925cea8ba767ed8aa6d6f69d575c84a19d91c2a4e87bac0ba2fe"
+checksum = "2dcb1766bf13996109b636f2ce39bf8da06e77cbada91a5b39c0e814d82bb7e8"
 dependencies = [
  "dashmap",
  "indexmap",
  "la-arena",
  "ra_ap_cfg",
- "ra_ap_intern",
+ "ra_ap_intern 0.0.370",
  "ra_ap_span",
  "ra_ap_syntax",
- "ra_ap_vfs",
+ "ra_ap_vfs 0.0.370",
  "rustc-hash 2.1.3",
  "salsa",
  "semver",
@@ -1612,11 +1612,11 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_cfg"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80343e1aca09b9b398acc2d95bdaa4a58d04e1daa50cf991a173784552df60d8"
+checksum = "07e7e8bc6dc4c50e5b39762e7019ec1bcdbda3c8fd170b4e172b503e94c2858f"
 dependencies = [
- "ra_ap_intern",
+ "ra_ap_intern 0.0.370",
  "ra_ap_syntax",
  "ra_ap_tt",
  "rustc-hash 2.1.3",
@@ -1630,10 +1630,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "024e5c70d30ccc1b1ac0dda84813d3b1828e1ae97629d7b680bf8461fe3e4281"
 
 [[package]]
-name = "ra_ap_hir"
-version = "0.0.369"
+name = "ra_ap_edition"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "500695fc43d12dbf3168d984280a88e156b20b5f613a137f0962f2ac44c2e195"
+checksum = "435a999f09893ae3795cd2fc9fe53508c1f8d80530f343190288478fbbc04914"
+
+[[package]]
+name = "ra_ap_hir"
+version = "0.0.370"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f745bc858d96613dacc300338c86e8606b990317b19a5590b58708f36ddb4d52"
 dependencies = [
  "arrayvec",
  "either",
@@ -1645,9 +1651,9 @@ dependencies = [
  "ra_ap_hir-ide",
  "ra_ap_hir_def",
  "ra_ap_hir_expand",
- "ra_ap_intern",
+ "ra_ap_intern 0.0.370",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "ra_ap_tt",
  "rustc-hash 2.1.3",
@@ -1660,9 +1666,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_hir-ide"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f337e4a49738a071a2a83c2d0b5e3f4dbe47fff3ee8f65bad41e217e0c19a08"
+checksum = "1bbec8b2a5b6e2fa0df660b791e578223a1da94f27f8d5d7d5d98ef5f05b9d0c"
 dependencies = [
  "cov-mark",
  "either",
@@ -1676,10 +1682,10 @@ dependencies = [
  "ra_ap_hir_def",
  "ra_ap_hir_expand",
  "ra_ap_hir_ty",
- "ra_ap_intern",
- "ra_ap_macros",
+ "ra_ap_intern 0.0.370",
+ "ra_ap_macros 0.0.370",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "rustc-hash 2.1.3",
  "rustc_apfloat",
@@ -1692,9 +1698,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_hir_def"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8729e6a3bbdaaff19780820a9879f0b7367da72988f3afc73c477cba90af13d"
+checksum = "e8b4029053fb96a1ca75904353dc5f74b7a4e5867a4a87c9b2ac9d6f6bd1105f"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1711,9 +1717,9 @@ dependencies = [
  "ra_ap_base_db",
  "ra_ap_cfg",
  "ra_ap_hir_expand",
- "ra_ap_intern",
+ "ra_ap_intern 0.0.370",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "ra_ap_syntax-bridge",
  "ra_ap_tt",
@@ -1728,20 +1734,20 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_hir_expand"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b93409f6dd94f1520faa8399cdcea9cf0f5767a1c87de9ad5110d262697adb6"
+checksum = "286133c8f7cd6826b847fa3744912bd50b3f58d841eb74d475df05f79420a4d9"
 dependencies = [
  "cov-mark",
  "either",
  "itertools",
  "ra_ap_base_db",
  "ra_ap_cfg",
- "ra_ap_intern",
+ "ra_ap_intern 0.0.370",
  "ra_ap_mbe",
  "ra_ap_parser",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "ra_ap_syntax-bridge",
  "ra_ap_tt",
@@ -1755,9 +1761,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_hir_ty"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2450cd3ef47daa55f8ae66fd738ad71de59dd235ee6a4f20e44b434b648dd96c"
+checksum = "adadca1971d8863c23b66bfd32619bab40420bba0b8bc0536ce6999dc1167f82"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1777,10 +1783,10 @@ dependencies = [
  "ra_ap_base_db",
  "ra_ap_hir_def",
  "ra_ap_hir_expand",
- "ra_ap_intern",
- "ra_ap_macros",
+ "ra_ap_intern 0.0.370",
+ "ra_ap_macros 0.0.370",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "rustc-hash 2.1.3",
  "rustc_apfloat",
@@ -1797,9 +1803,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_ide"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6d84596f654929a9c23b486cadf7ef63975101c227ab691bf665106e9e2b948"
+checksum = "10aca70881de24120adb1e4d70f76f34608f44506b9ad6e8a23bfc68363e3642"
 dependencies = [
  "arrayvec",
  "cov-mark",
@@ -1817,10 +1823,10 @@ dependencies = [
  "ra_ap_ide_db",
  "ra_ap_ide_diagnostics",
  "ra_ap_ide_ssr",
- "ra_ap_macros",
+ "ra_ap_macros 0.0.370",
  "ra_ap_profile",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "ra_ap_toolchain",
  "rustc_apfloat",
@@ -1832,16 +1838,16 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_ide_assists"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ae91f37bcad24a966c29cc10c3f52087aed9d41b18cbea1b2a18c93e4177871"
+checksum = "fbdb2ba6aa9c38d4176dbbd3bf290ff90d71746ef7c1d383990e04f85566522c"
 dependencies = [
  "cov-mark",
  "either",
  "itertools",
  "ra_ap_hir",
  "ra_ap_ide_db",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "smallvec",
  "tracing",
@@ -1849,17 +1855,17 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_ide_completion"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd07c5f540da1cd61e3174562dab9b58e806d323c0eed55ca388cef92127f0f7"
+checksum = "47e2c139fbce9df4245088b4d62795f3d9df4977115b9ede6d5aa0381b85b6c6"
 dependencies = [
  "cov-mark",
  "itertools",
  "ra_ap_base_db",
  "ra_ap_hir",
  "ra_ap_ide_db",
- "ra_ap_macros",
- "ra_ap_stdx",
+ "ra_ap_macros 0.0.370",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "smallvec",
  "tracing",
@@ -1867,9 +1873,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_ide_db"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7356b395a36eabac00ca4f5c77a32c6eecaf3f2927192b9693248d1985bb3a10"
+checksum = "740b8d5fa3238b402f1d1c1ef559740a360dd90e157eaa6fbf836245b3613fae"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1883,15 +1889,15 @@ dependencies = [
  "nohash-hasher",
  "ra_ap_base_db",
  "ra_ap_hir",
- "ra_ap_macros",
+ "ra_ap_macros 0.0.370",
  "ra_ap_parser",
  "ra_ap_profile",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "ra_ap_test_fixture",
  "ra_ap_test_utils",
- "ra_ap_vfs",
+ "ra_ap_vfs 0.0.370",
  "rayon",
  "rustc-hash 2.1.3",
  "salsa",
@@ -1902,9 +1908,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_ide_diagnostics"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "def7ccbeda0b8d137c9823cc0a7a3c02a681912729bb0ffac6c67c87d681c2e7"
+checksum = "8296a2f0b897235a7a59b8140a2ae87f8b2be26f6e43e29c0707e8671c81d92d"
 dependencies = [
  "cov-mark",
  "either",
@@ -1912,8 +1918,8 @@ dependencies = [
  "ra_ap_cfg",
  "ra_ap_hir",
  "ra_ap_ide_db",
- "ra_ap_paths",
- "ra_ap_stdx",
+ "ra_ap_paths 0.0.370",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "serde_json",
  "smallvec",
@@ -1922,9 +1928,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_ide_ssr"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70af60b52547092b74a1ba3ca4358cb6289b9d6a07ebc163cd69b15cc4ee96e2"
+checksum = "42dee04e14339478f3e555d3c7e4afd843c197caa1f1c95b85d755333cbd806b"
 dependencies = [
  "cov-mark",
  "itertools",
@@ -1949,22 +1955,36 @@ dependencies = [
 ]
 
 [[package]]
-name = "ra_ap_load-cargo"
-version = "0.0.369"
+name = "ra_ap_intern"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b08c3fbd11bac2099af2cb2c6824627543caee7c2d8225ed671ecac1dfd0187e"
+checksum = "5dc3f50697bc61735ba78f9f2df8a3bf1f6371e79fd17cb67fe65b81aeec429f"
+dependencies = [
+ "arrayvec",
+ "dashmap",
+ "hashbrown 0.14.5",
+ "rayon",
+ "rustc-hash 2.1.3",
+ "triomphe",
+]
+
+[[package]]
+name = "ra_ap_load-cargo"
+version = "0.0.370"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "31fbad16b599577a34a33d70754684e213b5b6b7e64e15679de8a1223c3bf999"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
  "itertools",
  "ra_ap_hir_expand",
  "ra_ap_ide_db",
- "ra_ap_intern",
+ "ra_ap_intern 0.0.370",
  "ra_ap_proc_macro_api",
  "ra_ap_project_model",
  "ra_ap_span",
  "ra_ap_tt",
- "ra_ap_vfs",
+ "ra_ap_vfs 0.0.370",
  "ra_ap_vfs-notify",
  "tracing",
 ]
@@ -1982,19 +2002,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "ra_ap_mbe"
-version = "0.0.369"
+name = "ra_ap_macros"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8371ff94697a519d98b9d3c4f12f31b8d76c8e5d2ee25c68550b580b40b6f4d0"
+checksum = "de867d511be6b93104e124fc13722a5cb5bb9d18c1ac71eee237881c27f09e85"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "synstructure 0.14.0",
+]
+
+[[package]]
+name = "ra_ap_mbe"
+version = "0.0.370"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e679901e66cea0a6f999cb166471ec52eaccf456d811672b18394bbc75d68c1"
 dependencies = [
  "arrayvec",
  "bitflags",
  "cov-mark",
  "ra-ap-rustc_lexer",
- "ra_ap_intern",
+ "ra_ap_intern 0.0.370",
  "ra_ap_parser",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax-bridge",
  "ra_ap_tt",
  "rustc-hash 2.1.3",
@@ -2004,14 +2036,14 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_parser"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "271dabf3ea42f3c25fc472f365788b1f227fd718b32ca5c98056048a6b272a18"
+checksum = "aee6c2dcb25750753952779dc9733c10e3200e201d6c5eb4f57ff6701da72839"
 dependencies = [
  "drop_bomb",
  "ra-ap-rustc_lexer",
- "ra_ap_edition",
- "ra_ap_stdx",
+ "ra_ap_edition 0.0.370",
+ "ra_ap_stdx 0.0.370",
  "rustc-literal-escaper",
  "tracing",
  "winnow 0.7.15",
@@ -2027,18 +2059,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "ra_ap_proc_macro_api"
-version = "0.0.369"
+name = "ra_ap_paths"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42cfabae3fe8d50ff948c7a95796b938d70a662c1d840043a6fc91650eece070"
+checksum = "520e65aec07584cb4b85faca18364fb798864588db1d26acb967e5e2094bdd4d"
+dependencies = [
+ "camino",
+]
+
+[[package]]
+name = "ra_ap_proc_macro_api"
+version = "0.0.370"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86dc0af481d546c83657ff175b3609daa5c2bcf38869c2c883ceef0f7723f69f"
 dependencies = [
  "indexmap",
  "postcard",
  "ra-ap-rustc_lexer",
- "ra_ap_intern",
- "ra_ap_paths",
+ "ra_ap_intern 0.0.370",
+ "ra_ap_paths 0.0.370",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_tt",
  "rayon",
  "rustc-hash 2.1.3",
@@ -2051,9 +2092,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_profile"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d50185d43b2dccf875c1ff87ad157743c843474b85c49c47be85d1a8e663f09"
+checksum = "ba80a143be7e598094d226232988edc7ab5da7354f4adc9c66fff151630f2968"
 dependencies = [
  "libc",
  "perf-event",
@@ -2062,9 +2103,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_project_model"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e19a22708e58809023f51e799794528c82575b39f388382518343d7dfd519c2c"
+checksum = "17b61adf067ad447dda208a68399fa7a181a2f0f61fc43485db3e6306dfe59f9"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -2072,10 +2113,10 @@ dependencies = [
  "la-arena",
  "ra_ap_base_db",
  "ra_ap_cfg",
- "ra_ap_intern",
- "ra_ap_paths",
+ "ra_ap_intern 0.0.370",
+ "ra_ap_paths 0.0.370",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_toolchain",
  "rustc-hash 2.1.3",
  "semver",
@@ -2089,9 +2130,9 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_rust-analyzer"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6fc59603c37426d48ad0dd77636c694d7db38a6c3a46da1feab25f86345f5f1"
+checksum = "d4e07aa148c9e4c9aae48a2037d1a5f1291e038193be76f22d2afdfc66207485"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2118,14 +2159,14 @@ dependencies = [
  "ra_ap_ide_ssr",
  "ra_ap_load-cargo",
  "ra_ap_parser",
- "ra_ap_paths",
+ "ra_ap_paths 0.0.370",
  "ra_ap_proc_macro_api",
  "ra_ap_profile",
  "ra_ap_project_model",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "ra_ap_toolchain",
- "ra_ap_vfs",
+ "ra_ap_vfs 0.0.370",
  "ra_ap_vfs-notify",
  "rayon",
  "rustc-hash 2.1.3",
@@ -2148,15 +2189,15 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_span"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b71127d77865002a27d0411bbb784a0c73cd41fdb5cd149edcb4b26dbd1c4364"
+checksum = "5c5036fde7a3205fb84b0d985cff5152df4eb70df18d93c9e0598a07af2e09d1"
 dependencies = [
  "hashbrown 0.17.2",
  "la-arena",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
- "ra_ap_vfs",
+ "ra_ap_vfs 0.0.370",
  "rustc-hash 2.1.3",
  "salsa",
  "text-size",
@@ -2181,16 +2222,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "ra_ap_syntax"
-version = "0.0.369"
+name = "ra_ap_stdx"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29489a84d720b5208753d718740f7781f5aa3eda42b56b8d38d27432f2d3498b"
+checksum = "826749ca7b844ddfbacfb8a030d6b0b0965970f67a0e79ebdb927ae5997e80f9"
+dependencies = [
+ "crossbeam-channel",
+ "crossbeam-utils",
+ "itertools",
+ "jod-thread",
+ "libc",
+ "miow",
+ "salsa",
+ "thin-vec",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ra_ap_syntax"
+version = "0.0.370"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5022310253e70897c1700d58fb8c6c801c6f123f3a865ee610803b5973293310"
 dependencies = [
  "either",
  "itertools",
  "ra-ap-rustc_lexer",
  "ra_ap_parser",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "rowan",
  "rustc-hash 2.1.3",
  "rustc-literal-escaper",
@@ -2204,14 +2263,14 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_syntax-bridge"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de04b6dc41a2f3f7ac40f8af8cdbff6316f9893e527dd808b099602ae8a952ff"
+checksum = "2a58de883711126bddcdc611b4657f5cd5b4d25cdf811c3d8f7ca3296ddd0fd3"
 dependencies = [
- "ra_ap_intern",
+ "ra_ap_intern 0.0.370",
  "ra_ap_parser",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_syntax",
  "ra_ap_tt",
  "rustc-hash 2.1.3",
@@ -2219,17 +2278,17 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_test_fixture"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0485df911124146d0a85c1a809a7c71072e6993c222255f766d9073ca0c02133"
+checksum = "4125f966d00602f7927701e00263320845eab5db83744a8bf0f62f2ad5d41477"
 dependencies = [
  "ra_ap_base_db",
  "ra_ap_cfg",
  "ra_ap_hir_expand",
- "ra_ap_intern",
- "ra_ap_paths",
+ "ra_ap_intern 0.0.370",
+ "ra_ap_paths 0.0.370",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "ra_ap_test_utils",
  "ra_ap_tt",
  "triomphe",
@@ -2237,23 +2296,23 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_test_utils"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d904ff0189d5ce7ecccbf835191c96c8687ca21482108af6933af34ecdf46bfc"
+checksum = "e9183205673e98607f263c0711c2753e2684855d1387ed6b7f68a6a4ade82c74"
 dependencies = [
  "dissimilar",
- "ra_ap_paths",
+ "ra_ap_paths 0.0.370",
  "ra_ap_profile",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "rustc-hash 2.1.3",
  "text-size",
 ]
 
 [[package]]
 name = "ra_ap_toolchain"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5a56d401e1a345fdbca1cca047dfc8abe9d8ab6423bd18e224598c2a0359833"
+checksum = "061e8bc1f952006f0a774107bd5904293d3e559c5188ad18a1481243e97c998c"
 dependencies = [
  "camino",
  "semver",
@@ -2261,15 +2320,15 @@ dependencies = [
 
 [[package]]
 name = "ra_ap_tt"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cac88ec8acbe7ffa0d8f9fc26255c3b6a18238d803e678213614ec6865383ad3"
+checksum = "24209be7fbf00b8608180a539a47aab8c552f8bc35c9083f21b8f3d2c890305a"
 dependencies = [
  "arrayvec",
  "ra-ap-rustc_lexer",
- "ra_ap_intern",
+ "ra_ap_intern 0.0.370",
  "ra_ap_span",
- "ra_ap_stdx",
+ "ra_ap_stdx 0.0.370",
  "rustc-hash 2.1.3",
  "text-size",
 ]
@@ -2285,23 +2344,40 @@ dependencies = [
  "indexmap",
  "memchr",
  "nohash-hasher",
- "ra_ap_paths",
- "ra_ap_stdx",
+ "ra_ap_paths 0.0.369",
+ "ra_ap_stdx 0.0.369",
+ "rustc-hash 2.1.3",
+ "tracing",
+]
+
+[[package]]
+name = "ra_ap_vfs"
+version = "0.0.370"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80b51627ff911839a0c289610100b9332765b6c48ed7cc9f0ffc85cc2501e1ea"
+dependencies = [
+ "crossbeam-channel",
+ "fst",
+ "indexmap",
+ "memchr",
+ "nohash-hasher",
+ "ra_ap_paths 0.0.370",
+ "ra_ap_stdx 0.0.370",
  "rustc-hash 2.1.3",
  "tracing",
 ]
 
 [[package]]
 name = "ra_ap_vfs-notify"
-version = "0.0.369"
+version = "0.0.370"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21c377fe1662b5d7c253592c39a6f8a23899a9a07687e1f9b5a23a2d5c3d868f"
+checksum = "6e701bb5438725b8bb17a803b96309d086c0734ec88fe98ab0baf7553a94fe46"
 dependencies = [
  "crossbeam-channel",
  "notify",
- "ra_ap_paths",
- "ra_ap_stdx",
- "ra_ap_vfs",
+ "ra_ap_paths 0.0.370",
+ "ra_ap_stdx 0.0.370",
+ "ra_ap_vfs 0.0.370",
  "rayon",
  "rustc-hash 2.1.3",
  "tracing",
