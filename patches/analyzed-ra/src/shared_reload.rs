@@ -195,6 +195,10 @@ impl GlobalState {
         let shared_context =
             crate::shared_analyzer::shared_analyzer_context_from_config(&self.config);
         let continuation = self.shared.reload_operation_token();
+        if path.is_some() {
+            self.shared
+                .finish_normal_operation(Err(anyhow::anyhow!("workspace metadata changed")));
+        }
         let can_adopt = continuation.is_none() && !reload && reload_path.is_none();
         let adopted = can_adopt
             && shared_context
