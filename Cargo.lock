@@ -16,7 +16,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "analyzed"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-daemon",
  "analyzed-ipc",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-daemon"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ipc",
  "analyzed-ra",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ipc"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-hir",
  "analyzed-ra-hir-def",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-base-db"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "dashmap",
  "indexmap",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-hir"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-base-db",
  "analyzed-ra-hir-def",
@@ -158,7 +158,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-hir-def"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-base-db",
  "analyzed-ra-hir-expand",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-hir-expand"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-base-db",
  "cov-mark",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-hir-ide"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-base-db",
  "analyzed-ra-hir-def",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-hir-ty"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-base-db",
  "analyzed-ra-hir-def",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-ide"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-hir",
  "analyzed-ra-ide-assists",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-ide-assists"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-hir",
  "analyzed-ra-ide-db",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-ide-completion"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-base-db",
  "analyzed-ra-hir",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-ide-db"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-base-db",
  "analyzed-ra-hir",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-ide-diagnostics"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-hir",
  "analyzed-ra-ide-db",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-ide-ssr"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-hir",
  "analyzed-ra-ide-db",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-load-cargo"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-hir-expand",
  "analyzed-ra-ide-db",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-proc-macro-api"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "indexmap",
  "postcard",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-project-model"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-base-db",
  "anyhow",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-test-fixture"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "analyzed-ra-base-db",
  "analyzed-ra-hir-expand",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "analyzed-ra-vfs-notify"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "crossbeam-channel",
  "notify",
@@ -3101,7 +3101,7 @@ checksum = "32ac00cd3f8ec9c1d33fb3e7958a82df6989c42d747bd326c822b1d625283547"
 
 [[package]]
 name = "xtask"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "clap",
