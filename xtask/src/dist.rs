@@ -166,10 +166,11 @@ fn build(sh: &Shell, target: &Target, training_dir: Option<PathBuf>) -> anyhow::
         "cargo-pgo is required for PGO builds; install it with `cargo install --locked cargo-pgo`",
     )?;
 
+    let target_dir = &target.target_dir;
     with_rustflags(
         cmd!(
             sh,
-            "cargo pgo build -- --config patches/local.toml -p analyzed --target {cargo_target} {features...}"
+            "cargo pgo build -- --config patches/local.toml -p analyzed --target {cargo_target} --target-dir {target_dir} {features...}"
         ),
         &rustflags,
     )
@@ -187,7 +188,7 @@ fn build(sh: &Shell, target: &Target, training_dir: Option<PathBuf>) -> anyhow::
     with_rustflags(
         cmd!(
             sh,
-            "cargo pgo optimize build -- --config patches/local.toml -p analyzed --target {cargo_target} {features...}"
+            "cargo pgo optimize build -- --config patches/local.toml -p analyzed --target {cargo_target} --target-dir {target_dir} {features...}"
         ),
         &rustflags,
     )
@@ -252,6 +253,7 @@ fn zip(server_path: &Path, symbols_path: &Path, dest_path: &Path) -> anyhow::Res
 struct Target {
     spec: &'static TargetSpec,
     cargo_target: String,
+    target_dir: PathBuf,
     server_path: PathBuf,
     symbols_path: Option<PathBuf>,
 }
@@ -269,10 +271,8 @@ impl Target {
             .find(|spec| spec.triple == triple)
             .with_context(|| format!("{triple} is not a release target"))?;
         let cargo_target = spec.triple.to_owned();
-        let out_dir = project_root()
-            .join("target")
-            .join(spec.triple)
-            .join("release");
+        let target_dir = project_root().join("target");
+        let out_dir = target_dir.join(spec.triple).join("release");
         let (server_path, symbols_path) = if spec.triple.contains("-windows-") {
             (
                 out_dir.join("analyzed.exe"),
@@ -284,6 +284,7 @@ impl Target {
         Ok(Target {
             spec,
             cargo_target,
+            target_dir,
             server_path,
             symbols_path,
         })
