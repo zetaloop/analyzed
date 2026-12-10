@@ -9,9 +9,9 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-flate2 = "1.1.9"
+flate2 = "1.1.11"
 serde_json.workspace = true
 tar = "0.4.46"
 time = { version = "0.3", default-features = false }
 xshell = "0.2.7"
-zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2", "time"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2", "time"] }

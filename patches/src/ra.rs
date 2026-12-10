@@ -190,7 +190,7 @@ fn github_get(agent: &ureq::Agent, path: &str) -> Result<serde_json::Value, Box<
             "User-Agent",
             "analyzed (https://github.com/zetaloop/analyzed)",
         )
-        .header("X-GitHub-Api-Version", "2022-11-28");
+        .header("X-GitHub-Api-Version", "2026-03-10");
     if let Ok(token) = env::var("GITHUB_TOKEN") {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
