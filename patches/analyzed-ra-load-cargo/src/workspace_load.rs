@@ -20,6 +20,8 @@ pub enum ProcMacroLoadState {
 }
 
 pub struct WorkspaceLoad {
+    pub entries: Vec<vfs::loader::Entry>,
+    pub graph_roots: Vec<(vfs::VfsPath, bool)>,
     pub immutable: Vec<vfs::loader::Entry>,
     pub crate_graph: CrateGraphBuilder,
     pub proc_macro_paths: ProcMacroPaths,
@@ -51,10 +53,12 @@ pub fn load_workspace_change(
     tracing::debug!(?load_config, "LoadCargoConfig");
     log_proc_macro_server(&ws, &proc_macro_server);
 
+    let mut graph_roots = Vec::new();
     let (crate_graph, proc_macro_paths) = ws.to_crate_graph(
         &mut |path: &AbsPath| {
             let contents = loader.load_sync(path);
             let path = vfs::VfsPath::from(path.to_path_buf());
+            graph_roots.push((path.clone(), contents.is_some()));
             vfs.set_file_contents(path.clone(), contents);
             vfs.file_id(&path).and_then(|(file_id, excluded)| {
                 (excluded == vfs::FileExcluded::No).then(|| {
@@ -81,7 +85,7 @@ pub fn load_workspace_change(
         .map(|(_, entry)| entry.clone())
         .collect();
     loader.set_config(vfs::loader::Config {
-        load: project_folders.load,
+        load: project_folders.load.clone(),
         watch: vec![],
         version: 0,
     });
@@ -93,6 +97,8 @@ pub fn load_workspace_change(
         file_texts.push((file_id, text));
     });
     Ok(WorkspaceLoad {
+        entries: project_folders.load,
+        graph_roots,
         immutable,
         crate_graph,
         proc_macro_paths,

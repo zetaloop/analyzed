@@ -84,17 +84,7 @@ impl Disk {
                             let files = files
                                 .into_iter()
                                 .map(|(path, bytes)| {
-                                    let exists = bytes.is_some();
-                                    let (text, line_endings) = bytes
-                                        .and_then(|b| String::from_utf8(b).ok())
-                                        .map(LineEndings::normalize)
-                                        .unzip();
-                                    SharedBaseFileChange {
-                                        path: VfsPath::from(path),
-                                        exists,
-                                        text,
-                                        line_endings,
-                                    }
+                                    SharedBaseFileChange::from_bytes(path.into(), bytes)
                                 })
                                 .collect();
                             if let Err(error) = Self::apply(&world, &state, &[], None, files) {
@@ -131,6 +121,7 @@ impl Disk {
             let mut w = world.lock().unwrap();
             for file in files {
                 let logical = normalize_vfs_path(&file.path);
+                w.scans.confirm(&logical);
                 let key = logical.to_string();
                 let indexes = w.base_file_workspaces(workspaces, &file.path, &logical, &key);
                 if indexes.is_empty() {
@@ -161,6 +152,7 @@ impl Disk {
                     });
                     continue;
                 }
+                w.external_files.remove(&logical);
                 let db = w.host.raw_database();
                 let existing = indexes.iter().find_map(|&i| {
                     let v = &w.loaded_workspaces[i]._vfs;
@@ -202,6 +194,21 @@ impl Disk {
         }
         subscriptions.lock().unwrap().broadcast(&events);
         Ok(())
+    }
+}
+impl SharedBaseFileChange {
+    pub(super) fn from_bytes(path: VfsPath, bytes: Option<Vec<u8>>) -> Self {
+        let exists = bytes.is_some();
+        let (text, line_endings) = bytes
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(LineEndings::normalize)
+            .unzip();
+        Self {
+            path,
+            exists,
+            text,
+            line_endings,
+        }
     }
 }
 impl Subscriptions {

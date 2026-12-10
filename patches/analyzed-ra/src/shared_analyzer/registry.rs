@@ -192,11 +192,10 @@ impl SharedAnalyzerRegistry {
 
     fn prepare_reload_workspaces(
         &self,
-        world: &Arc<Mutex<SharedWorld>>,
+        world: &Mutex<SharedWorld>,
         config: &SharedAnalyzerConfig,
-        progress: &(dyn Fn(String) + Sync),
+        sources: Vec<(String, ProjectWorkspace)>,
     ) -> anyhow::Result<(Vec<PreparedWorkspaceLoad>, Vec<ProcMacroSpawnKey>)> {
-        let sources = config.workspace_sources().collect::<Vec<_>>();
         let load_keys = sources
             .iter()
             .map(|(load_key, _)| load_key.clone())
@@ -217,8 +216,7 @@ impl SharedAnalyzerRegistry {
             .map(|(_, client)| Arc::clone(client))
             .collect::<Vec<_>>();
         let mut loaded = Vec::new();
-        for (_, source) in sources {
-            let (load_key, workspace) = SharedWorld::load_workspace(source, config, progress)?;
+        for (load_key, workspace) in sources {
             if let Some(Ok(key)) = proc_macro_spawn_key(
                 &workspace,
                 &config.cargo_config.extra_env,
@@ -285,19 +283,15 @@ impl SharedAnalyzerRegistry {
         reload.turn_ready.store(true, Ordering::SeqCst);
 
         let result = (|| {
-            let (access, base_file_access) = {
-                let world = world.lock().map_err(|error| {
-                    anyhow::format_err!("shared world mutex is poisoned: {error}")
-                })?;
-                (world.access(), world.base_file_access())
-            };
-            let _base_files = base_file_access.lock().map_err(|error| {
-                anyhow::format_err!("shared base-file mutex is poisoned: {error}")
-            })?;
-            let (loaded, keys) = self.prepare_reload_workspaces(&world, config, progress)?;
+            let sources = config
+                .workspace_sources()
+                .map(|(_, source)| SharedWorld::load_workspace(source, config, progress))
+                .collect::<anyhow::Result<_>>()?;
+            let scan = scan::Scan::start(&world)?;
+            let (loaded, keys) = self.prepare_reload_workspaces(&world, config, sources)?;
             let _phase = self.begin_operation_phase(&key, &reload)?;
             reload.set_keys(keys.clone());
-            self.commit_workspace_batch_load(&world, &access, loaded, &keys, config)
+            scan.commit(loaded, config, Some(&keys))
         })();
         if let Err(error) = &result {
             if !continued {
@@ -580,52 +574,6 @@ impl SharedAnalyzerRegistry {
         Ok(Arc::clone(&entry.world))
     }
 
-    fn commit_workspace_load(
-        &self,
-        world: &Arc<Mutex<SharedWorld>>,
-        access: &Arc<SharedWorldAccess>,
-        loaded: PreparedWorkspaceLoad,
-    ) -> anyhow::Result<usize> {
-        if let Some(&index) = world
-            .lock()
-            .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?
-            .workspace_indexes
-            .get(&loaded.root_key)
-        {
-            return Ok(index);
-        }
-        let _write = access.write(world, None);
-        let mut world = world
-            .lock()
-            .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?;
-        let generation = world.input_generation.load(Ordering::SeqCst);
-        let result = world.commit_workspace(loaded);
-        if world.input_generation.load(Ordering::SeqCst) != generation {
-            ide_db::gc::changed();
-        }
-        result
-    }
-
-    fn commit_workspace_batch_load(
-        &self,
-        world: &Arc<Mutex<SharedWorld>>,
-        access: &Arc<SharedWorldAccess>,
-        loaded: Vec<PreparedWorkspaceLoad>,
-        reload_keys: &[ProcMacroSpawnKey],
-        config: &SharedAnalyzerConfig,
-    ) -> anyhow::Result<Vec<usize>> {
-        let _write = access.write(world, None);
-        let mut world = world
-            .lock()
-            .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?;
-        let generation = world.input_generation.load(Ordering::SeqCst);
-        let result = world.commit_workspace_batch(loaded, reload_keys, config);
-        if world.input_generation.load(Ordering::SeqCst) != generation {
-            ide_db::gc::changed();
-        }
-        result
-    }
-
     fn ensure_workspace_loaded(
         &self,
         world_key: SharedAnalyzerWorldKey,
@@ -684,31 +632,25 @@ impl SharedAnalyzerRegistry {
                 let result = if let Some(index) = existing {
                     Ok(index)
                 } else {
-                    let access = world
-                        .lock()
-                        .map_err(|error| {
-                            anyhow::format_err!("shared world mutex is poisoned: {error}")
-                        })?
-                        .access();
-                    world
-                        .lock()
-                        .map_err(|error| {
-                            anyhow::format_err!("shared world mutex is poisoned: {error}")
-                        })
-                        .map(|world| Arc::clone(&world.base_file_ids))
-                        .and_then(|base_file_ids| {
-                            let report = |message: String| {
-                                progress(message.clone());
-                                load.report(message);
-                            };
-                            SharedWorld::prepare_workspace_load(
-                                source.clone(),
+                    let report = |message: String| {
+                        progress(message.clone());
+                        load.report(message);
+                    };
+                    SharedWorld::load_workspace(source.clone(), config, &report).and_then(
+                        |(key, ws)| {
+                            let scan = scan::Scan::start(&world)?;
+                            let loaded = SharedWorld::prepare_loaded_workspace(
+                                key,
+                                ws,
                                 config,
-                                &base_file_ids,
-                                &report,
-                            )
-                        })
-                        .and_then(|loaded| self.commit_workspace_load(&world, &access, loaded))
+                                &[],
+                                metadata_proc_macro_state(config),
+                                &scan.file_ids,
+                            )?;
+                            scan.commit(vec![loaded], config, None)
+                                .map(|indexes| indexes[0])
+                        },
+                    )
                 };
                 guard.complete(result);
             }

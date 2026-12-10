@@ -17,6 +17,8 @@ pub(crate) use build::BuildRequest;
 mod loader;
 #[path = "shared_analyzer/roots.rs"]
 mod roots;
+#[path = "shared_analyzer/scan.rs"]
+mod scan;
 pub(crate) use loader::{ChangedPath, DiskEvent, LoaderHandle};
 
 use std::{
@@ -43,8 +45,7 @@ use ide_db::{
 };
 use load_cargo::{
     LoadCargoConfig, ProcMacroLoad, ProcMacroLoadState, ProcMacroServerChoice, SourceRootConfig,
-    WorkspaceLoad, collect_proc_macros, load_workspace_change, source_root_for_path,
-    workspace_source_root_config,
+    collect_proc_macros, load_workspace_change, source_root_for_path, workspace_source_root_config,
 };
 use lsp_types::Uri;
 use proc_macro_api::client::ProcMacroClient;
@@ -2064,6 +2065,7 @@ pub(crate) struct SharedOverlaySync {
     pub(crate) removed_files: Vec<FileId>,
 }
 
+#[derive(Clone)]
 pub(crate) struct SharedBaseFileChange {
     pub(crate) path: VfsPath,
     pub(crate) text: Option<String>,
@@ -2139,6 +2141,11 @@ impl LoadedWorkspaceFiles {
 
     fn file_id(&self, key: &str) -> Option<FileId> {
         self.file_ids_by_path.get(key).copied()
+    }
+
+    fn existing_file_id(&self, path: &vfs::AbsPath) -> Option<FileId> {
+        let id = self.file_id(&path_key(&VfsPath::from(path.to_path_buf())))?;
+        self.exists(id).then_some(id)
     }
 
     fn exists(&self, file_id: FileId) -> bool {
@@ -2226,6 +2233,26 @@ struct LoadedWorkspace {
 }
 
 impl LoadedWorkspace {
+    fn set_disk_file(&mut self, id: FileId, key: &str, file: &SharedBaseFileChange) {
+        if !self._vfs.contains_file(id) || self._vfs.exists(id) != file.exists {
+            let files = Arc::make_mut(&mut self._vfs);
+            if files.contains_file(id) {
+                files.set_exists(id, file.exists);
+            } else {
+                files.insert(id, key.into(), file.path.clone(), file.exists);
+            }
+            self.summary.files = files.files_by_id.len();
+        }
+        if self.line_endings.get(&id).copied() != file.line_endings {
+            let endings = Arc::make_mut(&mut self.line_endings);
+            if let Some(value) = file.line_endings {
+                endings.insert(id, value);
+            } else {
+                endings.remove(&id);
+            }
+        }
+    }
+
     fn summary(&self) -> &WorkspaceSummary {
         &self.summary
     }
@@ -2233,13 +2260,9 @@ impl LoadedWorkspace {
 
 struct PreparedWorkspaceLoad {
     root_key: String,
-    summary: WorkspaceSummary,
-    workspace: ProjectWorkspace,
-    loaded: WorkspaceLoad,
-    line_endings: BTreeMap<FileId, LineEndings>,
-    proc_macro_client: Option<Result<SharedProcMacroClient, ProcMacroLoadingError>>,
-    proc_macros_loaded: bool,
-    build_data_loaded: bool,
+    workspace: LoadedWorkspace,
+    texts: FxHashMap<FileId, Option<String>>,
+    scope: Arc<scan::ScanScope>,
 }
 
 struct BuildDataWorkspace {
@@ -2371,11 +2394,7 @@ impl BuildDataSnapshot {
                     },
                 };
                 let (crate_graph, proc_macro_paths) = snapshot.workspace.to_crate_graph(
-                    &mut |path| {
-                        snapshot
-                            .files
-                            .file_id(&path_key(&VfsPath::from(path.to_path_buf())))
-                    },
+                    &mut |path| snapshot.files.existing_file_id(path),
                     &config.cargo_config.extra_env,
                 );
                 let proc_macro_state = metadata_proc_macro_state(config);
@@ -2490,6 +2509,7 @@ struct SharedWorld {
     external_files: BTreeMap<VfsPath, (Option<String>, Option<LineEndings>)>,
     access: Arc<SharedWorldAccess>,
     base_file_access: Arc<Mutex<()>>,
+    scans: scan::Scans,
     base_file_ids: Arc<SharedBaseFileIds>,
     host: AnalysisHost,
     loaded_workspaces: Vec<LoadedWorkspace>,
@@ -2524,6 +2544,7 @@ impl SharedWorld {
             external_files: Default::default(),
             access: Arc::new(SharedWorldAccess::default()),
             base_file_access: Arc::new(Mutex::new(())),
+            scans: Default::default(),
             base_file_ids: Arc::new(SharedBaseFileIds::default()),
             host,
             loaded_workspaces: Vec::new(),

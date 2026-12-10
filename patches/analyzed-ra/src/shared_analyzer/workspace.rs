@@ -389,23 +389,6 @@ impl SharedWorld {
         }
     }
 
-    pub(super) fn prepare_workspace_load(
-        source: SharedAnalyzerWorkspaceLoadSource,
-        config: &SharedAnalyzerConfig,
-        base_file_ids: &SharedBaseFileIds,
-        progress: &(dyn Fn(String) + Sync),
-    ) -> anyhow::Result<PreparedWorkspaceLoad> {
-        let (load_key, workspace) = Self::load_workspace(source, config, progress)?;
-        Self::prepare_loaded_workspace(
-            load_key,
-            workspace,
-            config,
-            &[],
-            metadata_proc_macro_state(config),
-            base_file_ids,
-        )
-    }
-
     pub(super) fn prepare_loaded_workspace(
         load_key: String,
         workspace: ProjectWorkspace,
@@ -466,19 +449,39 @@ impl SharedWorld {
 
         Ok(PreparedWorkspaceLoad {
             root_key: load_key,
-            summary: WorkspaceSummary {
-                root: summary_root,
-                manifest: manifest_path,
-                packages,
-                files,
-                proc_macro_server,
+            scope: Arc::new(scan::ScanScope::new(loaded.entries, loaded.graph_roots)),
+            texts: loaded.file_texts.into_iter().collect(),
+            workspace: LoadedWorkspace {
+                summary: WorkspaceSummary {
+                    root: summary_root,
+                    manifest: manifest_path,
+                    packages,
+                    files,
+                    proc_macro_server,
+                },
+                root_path: path_key(&VfsPath::from(
+                    session_workspace.workspace_root().to_path_buf(),
+                )),
+                workspace: session_workspace,
+                input: LoadedWorkspaceInput {
+                    source_root_config: loaded.source_root_config,
+                    crate_graph: loaded.crate_graph,
+                    proc_macro_paths: loaded.proc_macro_paths,
+                    proc_macros: loaded.proc_macros,
+                    proc_macros_loaded,
+                    build_data_loaded: !config.load.key.load_out_dirs_from_check,
+                },
+                _vfs: Arc::new(LoadedWorkspaceFiles::from_vfs(
+                    &loaded.vfs,
+                    &loaded.file_id_map,
+                )),
+                line_endings: Arc::new(line_endings),
+                build_inputs: Arc::new(()),
+                immutable: loaded.immutable,
+                crates: Default::default(),
+                source_root_parent_map: Default::default(),
+                proc_macro_client,
             },
-            workspace: session_workspace,
-            loaded,
-            line_endings,
-            proc_macro_client,
-            proc_macros_loaded,
-            build_data_loaded: !config.load.key.load_out_dirs_from_check,
         })
     }
 
@@ -527,7 +530,7 @@ impl SharedWorld {
     pub(super) fn commit_workspace_batch(
         &mut self,
         loaded: Vec<PreparedWorkspaceLoad>,
-        reload_keys: &[ProcMacroSpawnKey],
+        reload_keys: Option<&[ProcMacroSpawnKey]>,
         config: &SharedAnalyzerConfig,
     ) -> anyhow::Result<Vec<usize>> {
         let revision = self.host.raw_database().nonce_and_revision().1;
@@ -536,10 +539,12 @@ impl SharedWorld {
         let mut file_texts = Vec::new();
         for loaded in loaded {
             if let Some(&index) = self.workspace_indexes.get(&loaded.root_key) {
+                if reload_keys.is_none() {
+                    return Ok(vec![index]);
+                }
                 let old_files = Arc::clone(&self.loaded_workspaces[index]._vfs);
                 let old_line_endings = Arc::clone(&self.loaded_workspaces[index].line_endings);
-                let (workspace, texts) = self.remap_workspace_load(loaded);
-                let mut workspace = workspace;
+                let mut workspace = loaded.workspace;
                 self.preserve_workspace_files(&mut workspace, &old_files, &old_line_endings);
                 let old = &mut self.loaded_workspaces[index];
                 if old.line_endings != workspace.line_endings {
@@ -554,78 +559,27 @@ impl SharedWorld {
                 workspace.crates = std::mem::take(&mut old.crates);
                 workspace.source_root_parent_map = std::mem::take(&mut old.source_root_parent_map);
                 *old = workspace;
-                file_texts.extend(texts);
+                file_texts.extend(loaded.texts);
                 indexes.push(index);
             } else {
                 let root_key = loaded.root_key.clone();
-                let (workspace, texts) = self.remap_workspace_load(loaded);
+                let workspace = loaded.workspace;
                 let index = self.loaded_workspaces.len();
                 self.workspace_indexes.insert(root_key, index);
                 self.loaded_workspaces.push(workspace);
-                file_texts.extend(texts);
+                file_texts.extend(loaded.texts);
                 indexes.push(index);
             }
         }
 
-        self.invalidate_proc_macro_groups(&indexes, reload_keys, config);
+        if let Some(keys) = reload_keys {
+            self.invalidate_proc_macro_groups(&indexes, keys, config);
+        }
         self.apply_base_inputs(file_texts, changed_files)?;
-        if self.host.raw_database().nonce_and_revision().1 != revision {
+        if reload_keys.is_none() || self.host.raw_database().nonce_and_revision().1 != revision {
             self.workspace_generation = self.workspace_generation.wrapping_add(1);
         }
         Ok(indexes)
-    }
-
-    pub(super) fn commit_workspace(
-        &mut self,
-        loaded: PreparedWorkspaceLoad,
-    ) -> anyhow::Result<usize> {
-        if let Some(&index) = self.workspace_indexes.get(&loaded.root_key) {
-            return Ok(index);
-        }
-        let root_key = loaded.root_key.clone();
-        let (workspace, file_texts) = self.remap_workspace_load(loaded);
-        let index = self.loaded_workspaces.len();
-        self.workspace_indexes.insert(root_key, index);
-        self.loaded_workspaces.push(workspace);
-
-        self.apply_base_inputs(file_texts, Default::default())?;
-        self.workspace_generation = self.workspace_generation.wrapping_add(1);
-        Ok(index)
-    }
-
-    fn remap_workspace_load(
-        &self,
-        loaded: PreparedWorkspaceLoad,
-    ) -> (LoadedWorkspace, Vec<(FileId, Option<String>)>) {
-        let files = LoadedWorkspaceFiles::from_vfs(&loaded.loaded.vfs, &loaded.loaded.file_id_map);
-        let file_texts = loaded.loaded.file_texts;
-        let line_endings = Arc::new(loaded.line_endings);
-
-        (
-            LoadedWorkspace {
-                build_inputs: Arc::new(()),
-                immutable: loaded.loaded.immutable,
-                crates: Default::default(),
-                summary: loaded.summary,
-                root_path: path_key(&VfsPath::from(
-                    loaded.workspace.workspace_root().to_path_buf(),
-                )),
-                workspace: loaded.workspace,
-                input: LoadedWorkspaceInput {
-                    source_root_config: loaded.loaded.source_root_config,
-                    crate_graph: loaded.loaded.crate_graph,
-                    proc_macro_paths: loaded.loaded.proc_macro_paths,
-                    proc_macros: loaded.loaded.proc_macros,
-                    proc_macros_loaded: loaded.proc_macros_loaded,
-                    build_data_loaded: loaded.build_data_loaded,
-                },
-                _vfs: Arc::new(files),
-                line_endings,
-                source_root_parent_map: Default::default(),
-                proc_macro_client: loaded.proc_macro_client,
-            },
-            file_texts,
-        )
     }
 
     fn preserve_workspace_files(
@@ -817,31 +771,15 @@ impl SharedWorld {
                     changed_workspaces.insert(index);
                 }
                 if workspace._vfs.exists(file_id) != file.exists {
-                    let files = Arc::make_mut(&mut workspace._vfs);
-                    if files.contains_file(file_id) {
-                        files.set_exists(file_id, file.exists);
-                    } else {
-                        files.insert(
-                            file_id,
-                            Arc::from(file_key.as_str()),
-                            path.clone(),
-                            file.exists,
-                        );
-                    }
                     membership
                         .entry(self.roots.slot(&normalized_path))
                         .or_default()
                         .insert(file_id, file.exists.then(|| path.clone()));
                 }
                 if workspace.line_endings.get(&file_id).copied() != file.line_endings {
-                    let endings = Arc::make_mut(&mut workspace.line_endings);
-                    if let Some(value) = file.line_endings {
-                        endings.insert(file_id, value);
-                    } else {
-                        endings.remove(&file_id);
-                    }
                     line_endings_changed = true;
                 }
+                workspace.set_disk_file(file_id, &file_key, &file);
             }
             change.change_file(file_id, file.text);
             applied = true;
