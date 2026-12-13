@@ -76,11 +76,15 @@ fn patch_symbol_index_source(source: &mut Source) -> r#override::Result<()> {
     for name in ["InternedSourceRootId", "SourceRootId", "LibraryRoots"] {
         source.select(root().import(name))?.remove()?;
     }
+    let prelude = item("extern_prelude_symbols::extern_prelude_symbols");
     source
-        .select(item("extern_prelude_symbols::extern_prelude_symbols").call("Crate::all"))?
-        .set_value("base_db::raw_all_crates(db).iter().copied().map(Crate::from)")?;
+        .select(prelude.clone())?
+        .add_parameter("crates: crate::visibility::InternedCrates<'db>")?;
     source
-        .select(world.call("search").argument("cb"))?
-        .wrap("crate::visibility::visible_symbols(db, _)")?;
+        .select(prelude.call("Crate::all"))?
+        .set_value("crates.crates(db).iter().copied().map(Crate::from)")?;
+    source
+        .select(item("extern_prelude_symbols").call("extern_prelude_symbols"))?
+        .add_argument("crate::visibility::InternedCrates::new(db, base_db::all_crates(db))")?;
     Ok(())
 }

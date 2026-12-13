@@ -1,9 +1,14 @@
-use std::{ops::ControlFlow, sync::Arc};
+use std::sync::Arc;
 
 use base_db::{Crate, CrateView, CrateVisibility, LibraryRoots, SourceDatabase};
-use hir::{ModuleDef, symbols::FileSymbol};
 
 use crate::RootDatabase;
+
+#[salsa::interned]
+pub(crate) struct InternedCrates {
+    #[returns(ref)]
+    pub(crate) crates: Arc<[Crate]>,
+}
 
 impl CrateVisibility for RootDatabase {
     fn crate_view(&self) -> Option<&CrateView> {
@@ -42,25 +47,4 @@ pub(crate) fn library_crates(db: &RootDatabase) -> Vec<Crate> {
         .iter()
         .flat_map(|&root| base_db::source_root_crates(db, root).iter().copied())
         .collect()
-}
-
-pub(crate) fn visible_symbols<'db, T>(
-    db: &'db RootDatabase,
-    mut callback: impl FnMut(&'db FileSymbol<'db>) -> ControlFlow<T>,
-) -> impl FnMut(&'db FileSymbol<'db>) -> ControlFlow<T> {
-    move |symbol| {
-        if !symbol.is_import
-            && let ModuleDef::Module(module) = symbol.def
-            && module.is_crate_root(db)
-        {
-            let krate: Crate = module.krate(db).into();
-            let root = db
-                .file_source_root(krate.data(db).root_file_id)
-                .source_root_id(db);
-            if !base_db::source_root_crates(db, root).contains(&krate) {
-                return ControlFlow::Continue(());
-            }
-        }
-        callback(symbol)
-    }
 }
