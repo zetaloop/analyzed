@@ -99,7 +99,6 @@ impl<'a> Scan<'a> {
     pub(super) fn commit(
         self,
         mut loads: Vec<PreparedWorkspaceLoad>,
-        config: &SharedAnalyzerConfig,
         reload: Option<&[ProcMacroSpawnKey]>,
     ) -> anyhow::Result<()> {
         let (commits, files, access) = {
@@ -201,7 +200,7 @@ impl<'a> Scan<'a> {
         for index in rebuild {
             let ws = &mut world.loaded_workspaces[&index];
             let ready = ws.input.proc_macros_loaded;
-            ws.rebuild_scanned_graph(config);
+            ws.rebuild_scanned_graph();
             if ready && !ws.input.proc_macros_loaded {
                 pending.push(index);
             }
@@ -209,11 +208,11 @@ impl<'a> Scan<'a> {
         let scopes: Vec<_> = loads
             .iter_mut()
             .map(|load| {
-                load.reconcile(&world.base_file_ids, &reread, config);
+                load.reconcile(&world.base_file_ids, &reread);
                 (load.id.clone(), load.scope.clone())
             })
             .collect();
-        world.commit_workspace_batch(loads, reload, config)?;
+        world.commit_workspace_batch(loads, reload)?;
         if !pending.is_empty() {
             world.notify_workspace_updates(0, &pending);
         }
@@ -295,7 +294,6 @@ impl PreparedWorkspaceLoad {
         &mut self,
         ids: &SharedBaseFileIds,
         changes: &BTreeMap<VfsPath, SharedBaseFileChange>,
-        config: &SharedAnalyzerConfig,
     ) {
         let ws = &mut self.workspace;
         for (path, file) in changes {
@@ -314,22 +312,23 @@ impl PreparedWorkspaceLoad {
                 .is_some_and(|id| ws._vfs.exists(id))
                 != *exists
         }) {
-            ws.rebuild_scanned_graph(config);
+            ws.rebuild_scanned_graph();
         }
     }
 }
 
 impl LoadedWorkspace {
-    fn rebuild_scanned_graph(&mut self, config: &SharedAnalyzerConfig) {
+    fn rebuild_scanned_graph(&mut self) {
+        let load = &self.input.proc_macro_source.load;
         let (graph, paths) = self.workspace.to_crate_graph(
             &mut |path| self._vfs.existing_file_id(path),
-            &config.cargo_config.extra_env,
+            &load.cargo.extra_env,
         );
-        let state = metadata_proc_macro_state(config);
+        let state = load.macro_state();
         let mut macros = collect_proc_macros(
             &None,
             paths.clone(),
-            &config.load.key.ignored_proc_macros,
+            &load.key.ignored_proc_macros,
             state,
             &|_| {},
         );

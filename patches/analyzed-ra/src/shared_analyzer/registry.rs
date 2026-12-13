@@ -200,7 +200,7 @@ impl SharedAnalyzerRegistry {
                 .lock()
                 .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?;
             (
-                world.proc_macro_reload_keys(&load_keys, config),
+                world.proc_macro_reload_keys(&load_keys),
                 world.proc_macro_clients(),
                 Arc::clone(&world.base_file_ids),
             )
@@ -214,7 +214,7 @@ impl SharedAnalyzerRegistry {
         for (load_key, workspace) in sources {
             if let Some(Ok(key)) = proc_macro_spawn_key(
                 &workspace,
-                &config.cargo_config.extra_env,
+                &config.load.cargo.extra_env,
                 &config.load.to_load_cargo_config(),
             ) && !keys.iter().any(|old| old == &key)
             {
@@ -231,7 +231,7 @@ impl SharedAnalyzerRegistry {
                 workspace,
                 config,
                 &rejected,
-                metadata_proc_macro_state(config),
+                config.load.macro_state(),
                 &base_file_ids,
             )?);
         }
@@ -301,7 +301,7 @@ impl SharedAnalyzerRegistry {
             let (loaded, keys) = self.prepare_reload_workspaces(&world, config, sources)?;
             let _phase = self.begin_operation_phase(&key, &reload)?;
             reload.set_keys(keys.clone());
-            scan.commit(loaded, config, Some(&keys))?;
+            scan.commit(loaded, Some(&keys))?;
             let mut state = self.state()?;
             Ok::<_, anyhow::Error>(
                 owners
@@ -658,10 +658,10 @@ impl SharedAnalyzerRegistry {
                             ws,
                             config,
                             &[],
-                            metadata_proc_macro_state(config),
+                            config.load.macro_state(),
                             &scan.file_ids,
                         )?;
-                        scan.commit(vec![loaded], config, None)
+                        scan.commit(vec![loaded], None)
                     });
                 guard.complete(result);
             }

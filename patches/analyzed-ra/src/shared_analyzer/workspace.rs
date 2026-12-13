@@ -1,29 +1,13 @@
 use super::*;
 
 impl SharedWorld {
-    pub(super) fn proc_macro_reload_keys(
-        &self,
-        load_keys: &[WorkspaceId],
-        config: &SharedAnalyzerConfig,
-    ) -> Vec<ProcMacroSpawnKey> {
-        let load_config = config.load.to_load_cargo_config();
+    pub(super) fn proc_macro_reload_keys(&self, ids: &[WorkspaceId]) -> Vec<ProcMacroSpawnKey> {
         let mut keys = Vec::new();
-        for index in load_keys {
-            let Some(loaded) = self.loaded_workspaces.get(index) else {
-                continue;
-            };
-            if let Some(Ok((key, _))) = loaded.input.proc_macro_source.client.as_ref()
-                && !keys.iter().any(|old| old == key)
+        for ws in self.loaded_workspaces_in(ids) {
+            if let Some(key) = ws.input.proc_macro_source.key()
+                && !keys.contains(key)
             {
                 keys.push(key.clone());
-            }
-            if let Some(Ok(key)) = proc_macro_spawn_key(
-                &loaded.workspace,
-                &config.cargo_config.extra_env,
-                &load_config,
-            ) && !keys.iter().any(|old| old == &key)
-            {
-                keys.push(key);
             }
         }
         keys
@@ -32,15 +16,12 @@ impl SharedWorld {
     pub(super) fn proc_macro_clients(&self) -> Vec<SharedProcMacroClient> {
         self.loaded_workspaces
             .values()
-            .filter_map(|workspace| {
-                workspace
-                    .input
-                    .proc_macro_source
-                    .client
-                    .as_ref()?
-                    .as_ref()
-                    .ok()
-                    .cloned()
+            .filter_map(|ws| {
+                let source = &ws.input.proc_macro_source;
+                Some((
+                    source.key()?.clone(),
+                    source.client.as_ref()?.as_ref().ok()?.clone(),
+                ))
             })
             .collect()
     }
@@ -66,7 +47,6 @@ impl SharedWorld {
         workspace_ids: &[WorkspaceId],
         workspaces: &[ProjectWorkspace],
         build_scripts: &[anyhow::Result<WorkspaceBuildScripts>],
-        config: &SharedAnalyzerConfig,
         scope: BuildDataScope,
     ) -> anyhow::Result<Option<BuildDataSnapshot>> {
         if workspace_ids.len() != workspaces.len() || workspaces.len() != build_scripts.len() {
@@ -90,95 +70,27 @@ impl SharedWorld {
             updated_workspaces.insert(index, workspace);
         }
 
-        let load_config = config.load.to_load_cargo_config();
-        let mut keys = match &scope {
-            BuildDataScope::Normal | BuildDataScope::Rebuild => Vec::new(),
-            BuildDataScope::Reload(keys) => keys.clone(),
+        let operation_keys = match scope {
+            BuildDataScope::Normal => None,
+            BuildDataScope::Reload(keys) => Some((false, keys)),
+            BuildDataScope::Rebuild => Some((true, self.proc_macro_reload_keys(workspace_ids))),
         };
-        match &scope {
-            BuildDataScope::Normal => {}
-            BuildDataScope::Reload(_) => {
-                for workspace in updated_workspaces.values() {
-                    if let Some(Ok(key)) = proc_macro_spawn_key(
-                        workspace,
-                        &config.cargo_config.extra_env,
-                        &load_config,
-                    ) && !keys.iter().any(|old| old == &key)
-                    {
-                        keys.push(key);
-                    }
-                }
-            }
-            BuildDataScope::Rebuild => {
-                for (index, workspace) in workspace_ids.iter().zip(workspaces) {
-                    if let Some(Ok((key, _))) = self.loaded_workspaces[index]
-                        .input
-                        .proc_macro_source
-                        .client
-                        .as_ref()
-                        && !keys.iter().any(|old| old == key)
-                    {
-                        keys.push(key.clone());
-                    }
-                    for workspace in [&self.loaded_workspaces[index].workspace, workspace] {
-                        if let Some(Ok(key)) = proc_macro_spawn_key(
-                            workspace,
-                            &config.cargo_config.extra_env,
-                            &load_config,
-                        ) && !keys.iter().any(|old| old == &key)
-                        {
-                            keys.push(key);
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut targets = workspace_ids.to_vec();
-        if !keys.is_empty() {
-            for (index, workspace) in &self.loaded_workspaces {
-                if targets.contains(index) {
-                    continue;
-                }
-                let shared = workspace
-                    .input
-                    .proc_macro_source
-                    .client
-                    .as_ref()
-                    .and_then(|result| result.as_ref().ok())
-                    .is_some_and(|(key, _)| keys.iter().any(|old| old == key))
-                    || proc_macro_spawn_key(
-                        &workspace.workspace,
-                        &config.cargo_config.extra_env,
-                        &load_config,
-                    )
-                    .and_then(Result::ok)
-                    .is_some_and(|key| keys.iter().any(|old| old == &key));
-                if shared {
-                    targets.push(index.clone());
-                }
-            }
-        }
-
-        let workspaces = targets
+        let keys = operation_keys.as_ref().map(|(_, keys)| keys.as_slice());
+        let workspaces = self
+            .proc_macro_ids(workspace_ids, keys)
             .into_iter()
-            .map(|index| {
-                let workspace = updated_workspaces.remove(&index);
-                let loaded = &self.loaded_workspaces[&index];
+            .map(|id| {
+                let loaded = &self.loaded_workspaces[&id];
+                let update = updated_workspaces
+                    .remove(&id)
+                    .map(|ws| (ws, loaded._vfs.clone()));
                 BuildDataWorkspace {
-                    index,
-                    build_data_loaded: workspace.is_some() || loaded.input.build_data_loaded,
-                    workspace: workspace.unwrap_or_else(|| loaded.workspace.clone()),
-                    files: loaded._vfs.clone(),
-                    proc_macro_client: loaded.input.proc_macro_source.client.clone(),
+                    id,
+                    update,
+                    source: loaded.input.proc_macro_source.clone(),
                 }
             })
             .collect();
-        let operation_keys = match scope {
-            BuildDataScope::Normal => None,
-            BuildDataScope::Reload(_) => Some((false, keys)),
-            BuildDataScope::Rebuild => Some((true, keys)),
-        };
         Ok(Some(BuildDataSnapshot {
             workspaces,
             operation_keys,
@@ -189,81 +101,59 @@ impl SharedWorld {
         &mut self,
         prepared: &mut PreparedBuildData,
     ) -> anyhow::Result<bool> {
-        if prepared.workspaces.iter().any(|prepared| {
-            self.loaded_workspaces
-                .get(&prepared.index)
-                .is_some_and(|loaded| !Arc::ptr_eq(&loaded._vfs, &prepared.files))
+        if prepared.workspaces.iter().any(|p| {
+            p.graph.as_ref().is_some_and(|g| {
+                self.loaded_workspaces
+                    .get(&p.id)
+                    .is_some_and(|ws| !Arc::ptr_eq(&ws._vfs, &g.files))
+            })
         }) {
             return Ok(false);
         }
         for prepared in prepared.workspaces.drain(..) {
-            let Some(loaded) = self.loaded_workspaces.get_mut(&prepared.index) else {
+            let Some(loaded) = self.loaded_workspaces.get_mut(&prepared.id) else {
                 continue;
             };
-            loaded.workspace = prepared.workspace;
-            loaded.input.source_root_config = prepared.source_root_config;
-            loaded.input.crate_graph = prepared.crate_graph;
-            loaded.input.proc_macro_source = Arc::new(ProcMacroSource {
-                client: prepared.proc_macro_client,
-                paths: prepared.proc_macro_paths,
-            });
-            loaded.input.proc_macros = prepared.proc_macros;
-            loaded.input.proc_macros_loaded = prepared.proc_macros_loaded;
-            loaded.input.build_data_loaded = prepared.build_data_loaded;
-            loaded.summary.proc_macro_server = loaded
-                .input
-                .proc_macro_source
-                .client
-                .as_ref()
-                .is_some_and(|result| result.is_ok());
+            if let Some(graph) = prepared.graph {
+                loaded.workspace = graph.workspace;
+                loaded.input.source_root_config = graph.source_root_config;
+                loaded.input.crate_graph = graph.crate_graph;
+                loaded.input.build_data_loaded = true;
+            }
+            loaded.input.proc_macros = prepared.macros;
+            loaded.input.proc_macros_loaded = prepared.source.load.macro_state()
+                == ProcMacroLoadState::Disabled
+                || prepared.source.paths.is_empty();
+            loaded.summary.proc_macro_server =
+                prepared.source.client.as_ref().is_some_and(Result::is_ok);
+            loaded.input.proc_macro_source = prepared.source;
         }
-
         self.apply_base_inputs(Vec::new(), Default::default())?;
         Ok(true)
     }
 
     fn proc_macro_ids(
         &self,
-        workspace_ids: &[WorkspaceId],
+        ids: &[WorkspaceId],
         reload_keys: Option<&[ProcMacroSpawnKey]>,
-        config: Option<&SharedAnalyzerConfig>,
     ) -> Vec<WorkspaceId> {
-        let Some(keys) = reload_keys else {
-            return workspace_ids.to_vec();
-        };
-        let mut indexes = self
-            .loaded_workspaces
-            .iter()
-            .filter_map(|(index, workspace)| {
-                let client_key = workspace
-                    .input
-                    .proc_macro_source
-                    .client
-                    .as_ref()
-                    .and_then(|result| result.as_ref().ok())
-                    .map(|(key, _)| key);
-                let workspace_key = config.and_then(|config| {
-                    let load_config = config.load.to_load_cargo_config();
-                    proc_macro_spawn_key(
-                        &workspace.workspace,
-                        &config.cargo_config.extra_env,
-                        &load_config,
-                    )
-                    .and_then(Result::ok)
-                });
-                (client_key.is_some_and(|key| keys.iter().any(|old| old == key))
-                    || workspace_key
-                        .as_ref()
-                        .is_some_and(|key| keys.iter().any(|old| old == key)))
-                .then(|| index.clone())
-            })
-            .collect::<Vec<_>>();
-        for index in workspace_ids {
-            if !indexes.contains(index) {
-                indexes.push(index.clone());
-            }
+        let mut targets = ids.to_vec();
+        if let Some(keys) = reload_keys {
+            targets.extend(
+                self.loaded_workspaces
+                    .iter()
+                    .filter(|(id, ws)| {
+                        !ids.contains(id)
+                            && ws
+                                .input
+                                .proc_macro_source
+                                .key()
+                                .is_some_and(|key| keys.contains(key))
+                    })
+                    .map(|(id, _)| id.clone()),
+            );
         }
-        indexes
+        targets
     }
 
     pub(super) fn build_data_pending(&self, workspace_ids: &[WorkspaceId]) -> bool {
@@ -278,9 +168,8 @@ impl SharedWorld {
         &self,
         workspace_ids: &[WorkspaceId],
         reload_keys: Option<&[ProcMacroSpawnKey]>,
-        config: Option<&SharedAnalyzerConfig>,
     ) -> bool {
-        self.proc_macro_ids(workspace_ids, reload_keys, config)
+        self.proc_macro_ids(workspace_ids, reload_keys)
             .into_iter()
             .any(|index| {
                 let Some(workspace) = self.loaded_workspaces.get(&index) else {
@@ -293,11 +182,9 @@ impl SharedWorld {
     pub(super) fn proc_macro_load_request(
         &self,
         workspace_ids: &[WorkspaceId],
-        ignored_proc_macros: &[(Box<str>, Vec<Box<str>>)],
         reload_keys: Option<&[ProcMacroSpawnKey]>,
-        config: Option<&SharedAnalyzerConfig>,
     ) -> Option<SharedProcMacroLoadRequest> {
-        let workspace_ids = self.proc_macro_ids(workspace_ids, reload_keys, config);
+        let workspace_ids = self.proc_macro_ids(workspace_ids, reload_keys);
         let workspaces = workspace_ids
             .iter()
             .filter_map(|index| {
@@ -307,10 +194,7 @@ impl SharedWorld {
                 pending.then(|| (index.clone(), workspace.input.proc_macro_source.clone()))
             })
             .collect::<Vec<_>>();
-        (!workspaces.is_empty()).then(|| SharedProcMacroLoadRequest {
-            workspaces,
-            ignored_proc_macros: ignored_proc_macros.to_vec(),
-        })
+        (!workspaces.is_empty()).then(|| SharedProcMacroLoadRequest { workspaces })
     }
 
     pub(super) fn commit_proc_macro_load(
@@ -370,14 +254,14 @@ impl SharedWorld {
         match source {
             SharedAnalyzerWorkspaceLoadSource::Project(project) => match project {
                 crate::config::LinkedProject::ProjectManifest(manifest) => {
-                    ProjectWorkspace::load(manifest, &config.cargo_config, progress)
+                    ProjectWorkspace::load(manifest, &config.load.cargo, progress)
                 }
                 crate::config::LinkedProject::InlineProjectJson(project) => Ok(
-                    ProjectWorkspace::load_inline(project, &config.cargo_config, progress),
+                    ProjectWorkspace::load_inline(project, &config.load.cargo, progress),
                 ),
             },
             SharedAnalyzerWorkspaceLoadSource::DetachedFile(file) => {
-                ProjectWorkspace::load_detached_file(&file, &config.cargo_config)
+                ProjectWorkspace::load_detached_file(&file, &config.load.cargo)
             }
         }
     }
@@ -397,31 +281,20 @@ impl SharedWorld {
         let summary_root = workspace.workspace_root().to_string();
         let packages = workspace.n_packages();
         let load_config = config.load.to_load_cargo_config();
-        let (proc_macro_client, proc_macro_server) =
-            if proc_macro_state != ProcMacroLoadState::Disabled {
-                match spawn_proc_macro_server(
-                    &workspace,
-                    &config.cargo_config.extra_env,
-                    &load_config,
-                    rejected_proc_macro_clients,
-                ) {
-                    Some(Ok((key, client))) => (
-                        Some(Ok((key, Arc::clone(&client)))),
-                        Some(Ok(client.as_ref().clone())),
-                    ),
-                    Some(Err(error)) => (Some(Err(error.clone())), Some(Err(error))),
-                    None => (None, None),
-                }
-            } else {
-                (None, None)
-            };
+        let mut source = ProcMacroSource {
+            load: config.load.clone(),
+            key: proc_macro_spawn_key(&workspace, &config.load.cargo.extra_env, &load_config),
+            client: None,
+            paths: ProcMacroPaths::default(),
+        };
+        source.bind(rejected_proc_macro_clients);
         let session_workspace = workspace.clone();
         let loaded = load_workspace_change(
             workspace,
-            &config.cargo_config.extra_env,
+            &config.load.cargo.extra_env,
             &load_config,
             &config.load.key.ignored_proc_macros,
-            proc_macro_server,
+            source.server(),
             proc_macro_state,
             |_, path| base_file_ids.resolve(path_key(path)),
         )?;
@@ -440,6 +313,7 @@ impl SharedWorld {
         let proc_macros_loaded = proc_macro_state != ProcMacroLoadState::NotYetBuilt
             || loaded.proc_macro_paths.is_empty();
 
+        source.paths = loaded.proc_macro_paths;
         Ok(PreparedWorkspaceLoad {
             id,
             scope: Arc::new(scan::ScanScope::new(loaded.entries, loaded.graph_roots)),
@@ -459,10 +333,7 @@ impl SharedWorld {
                 input: LoadedWorkspaceInput {
                     source_root_config: loaded.source_root_config,
                     crate_graph: loaded.crate_graph,
-                    proc_macro_source: Arc::new(ProcMacroSource {
-                        client: proc_macro_client,
-                        paths: loaded.proc_macro_paths,
-                    }),
+                    proc_macro_source: Arc::new(source),
                     proc_macros: loaded.proc_macros,
                     proc_macros_loaded,
                     build_data_loaded: !config.load.key.load_out_dirs_from_check,
@@ -480,46 +351,15 @@ impl SharedWorld {
         })
     }
 
-    pub(super) fn invalidate_proc_macro_groups(
-        &mut self,
-        workspace_ids: &[WorkspaceId],
-        reload_keys: &[ProcMacroSpawnKey],
-        config: &SharedAnalyzerConfig,
-    ) {
-        let load_config = config.load.to_load_cargo_config();
-        let proc_macro_state = metadata_proc_macro_state(config);
-        for (index, workspace) in &mut self.loaded_workspaces {
-            if workspace_ids.contains(index) {
+    fn invalidate_proc_macro_groups(&mut self, ids: &[WorkspaceId], keys: &[ProcMacroSpawnKey]) {
+        for (id, workspace) in &mut self.loaded_workspaces {
+            let source = &mut workspace.input.proc_macro_source;
+            if ids.contains(id) || !source.key().is_some_and(|key| keys.contains(key)) {
                 continue;
             }
-            let shared = workspace
-                .input
-                .proc_macro_source
-                .client
-                .as_ref()
-                .and_then(|result| result.as_ref().ok())
-                .is_some_and(|(key, _)| reload_keys.iter().any(|old| old == key))
-                || proc_macro_spawn_key(
-                    &workspace.workspace,
-                    &config.cargo_config.extra_env,
-                    &load_config,
-                )
-                .and_then(Result::ok)
-                .is_some_and(|key| reload_keys.iter().any(|old| old == &key));
-            if !shared {
-                continue;
-            }
-            workspace.input.proc_macros = collect_proc_macros(
-                &None,
-                workspace.input.proc_macro_source.paths.clone(),
-                &config.load.key.ignored_proc_macros,
-                proc_macro_state,
-                &|_| {},
-            );
-            workspace.input.proc_macros_loaded = proc_macro_state
-                != ProcMacroLoadState::NotYetBuilt
-                || workspace.input.proc_macro_source.paths.is_empty();
-            Arc::make_mut(&mut workspace.input.proc_macro_source).client = None;
+            Arc::make_mut(source).client = None;
+            workspace.input.proc_macros = source.pending();
+            workspace.input.proc_macros_loaded = source.paths.is_empty();
             workspace.summary.proc_macro_server = false;
         }
     }
@@ -528,7 +368,6 @@ impl SharedWorld {
         &mut self,
         loaded: Vec<PreparedWorkspaceLoad>,
         reload_keys: Option<&[ProcMacroSpawnKey]>,
-        config: &SharedAnalyzerConfig,
     ) -> anyhow::Result<()> {
         let mut changed_files = rustc_hash::FxHashSet::default();
         let mut indexes = Vec::with_capacity(loaded.len());
@@ -562,7 +401,7 @@ impl SharedWorld {
         }
 
         if let Some(keys) = reload_keys {
-            self.invalidate_proc_macro_groups(&indexes, keys, config);
+            self.invalidate_proc_macro_groups(&indexes, keys);
         }
         self.apply_base_inputs(file_texts, changed_files)
     }

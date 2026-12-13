@@ -406,11 +406,10 @@ pub(crate) fn shared_analyzer_context_from_config(
     project_keys.extend(detached_files.iter().map(shared_detached_file_key));
     project_keys.sort();
     project_keys.dedup();
-    let cargo_config = config.cargo(None);
     let load = shared_load_config_from_config(config)?;
     let backend_key = SharedAnalyzerBackendKey {
         shared_world: SharedAnalyzerWorldKey {
-            cargo: cargo_config_key(&cargo_config),
+            cargo: cargo_config_key(&load.cargo),
             database: shared_database_config_key(config),
             load: load.key.clone(),
         },
@@ -426,8 +425,7 @@ pub(crate) fn shared_analyzer_context_from_config(
             excluded_paths,
             projects,
             detached_files,
-            cargo_config,
-            load,
+            load: Arc::new(load),
         }),
     ))
 }
@@ -436,8 +434,7 @@ pub struct SharedAnalyzerConfig {
     excluded_paths: Vec<String>,
     projects: Vec<crate::config::LinkedProject>,
     detached_files: Vec<ManifestPath>,
-    pub(crate) cargo_config: CargoConfig,
-    pub(crate) load: SharedLoadConfig,
+    load: Arc<SharedLoadConfig>,
 }
 
 impl SharedAnalyzerConfig {
@@ -476,8 +473,9 @@ fn shared_detached_file_key(file: &ManifestPath) -> String {
     format!("detached:{file}")
 }
 
-#[derive(Clone)]
-pub(crate) struct SharedLoadConfig {
+#[derive(Debug)]
+struct SharedLoadConfig {
+    cargo: CargoConfig,
     processes: usize,
     key: SharedAnalyzerLoadKey,
     prefill_caches: bool,
@@ -519,6 +517,7 @@ fn shared_load_config_from_config(
     ignored_proc_macros.sort();
 
     Ok(SharedLoadConfig {
+        cargo: config.cargo(None),
         processes: config.proc_macro_num_processes(),
         key: SharedAnalyzerLoadKey {
             load_out_dirs_from_check: config.run_build_scripts(None),
@@ -673,7 +672,6 @@ pub(crate) struct SharedAnalyzerRuntimeWeak {
 
 struct SharedAnalyzerRuntimeSession {
     world: Arc<Mutex<SharedWorld>>,
-    config: Arc<SharedAnalyzerConfig>,
     access: Arc<SharedWorldAccess>,
     id: u64,
     active: AtomicBool,
@@ -886,7 +884,6 @@ impl SharedAnalyzerRuntime {
         let session = Arc::new(SharedAnalyzerRuntimeSession {
             world: Arc::clone(&world),
             processes: std::sync::atomic::AtomicUsize::new(config.load.processes),
-            config,
             access,
             activity,
             id,
@@ -1467,15 +1464,7 @@ impl SharedAnalyzerRuntime {
             .expect("shared world mutex poisoned");
         let clients = world
             .loaded_workspaces_in(self.workspace_ids())
-            .filter_map(|ws| {
-                ws.input
-                    .proc_macro_source
-                    .client
-                    .as_ref()?
-                    .as_ref()
-                    .ok()
-                    .map(|(_, c)| c)
-            })
+            .filter_map(|ws| ws.input.proc_macro_source.client.as_ref()?.as_ref().ok())
             .collect::<Vec<_>>();
         let n = self.session.processes.load(Ordering::Relaxed);
         let mut pools = POOLS.lock().unwrap();
@@ -1537,37 +1526,26 @@ impl SharedAnalyzerRuntime {
         if !self.operation_ready().unwrap_or(false) {
             return false;
         }
-        let config = Some(self.session.config.as_ref());
         let world = self
             .session
             .world
             .lock()
             .expect("shared world mutex poisoned");
         let operation_keys = self.operation_keys();
-        world.proc_macros_pending(
-            &self.session.workspace_ids,
-            operation_keys.as_deref(),
-            config,
-        )
+        world.proc_macros_pending(&self.session.workspace_ids, operation_keys.as_deref())
     }
 
     pub(crate) fn proc_macro_load_request(&self) -> Option<SharedProcMacroLoadRequest> {
         if !self.operation_ready().unwrap_or(false) {
             return None;
         }
-        let config = self.session.config.as_ref();
         let world = self
             .session
             .world
             .lock()
             .expect("shared world mutex poisoned");
         let operation_keys = self.operation_keys();
-        world.proc_macro_load_request(
-            &self.session.workspace_ids,
-            &config.load.key.ignored_proc_macros,
-            operation_keys.as_deref(),
-            Some(config),
-        )
+        world.proc_macro_load_request(&self.session.workspace_ids, operation_keys.as_deref())
     }
 
     pub(crate) fn commit_proc_macro_load(
@@ -1607,7 +1585,6 @@ impl SharedAnalyzerRuntime {
         operation: &SharedAnalyzerOperationToken,
         scope: BuildDataScope,
     ) -> anyhow::Result<bool> {
-        let config = &self.session.config;
         if !self.operation_ready()? {
             return Ok(false);
         }
@@ -1620,13 +1597,12 @@ impl SharedAnalyzerRuntime {
                 &self.session.workspace_ids,
                 workspaces,
                 build_scripts,
-                config,
                 scope,
             )?;
         let Some(snapshot) = snapshot else {
             return Ok(false);
         };
-        let mut prepared = snapshot.prepare(config);
+        let mut prepared = snapshot.prepare();
         let Some(committed) = self.commit_operation(operation, || {
             let _write = self.session.access.write(&self.session.world, None);
             let mut world =
@@ -2232,11 +2208,9 @@ struct PreparedWorkspaceLoad {
 }
 
 struct BuildDataWorkspace {
-    index: WorkspaceId,
-    workspace: ProjectWorkspace,
-    files: Arc<LoadedWorkspaceFiles>,
-    build_data_loaded: bool,
-    proc_macro_client: Option<Result<SharedProcMacroClient, ProcMacroLoadingError>>,
+    id: WorkspaceId,
+    update: Option<(ProjectWorkspace, Arc<LoadedWorkspaceFiles>)>,
+    source: Arc<ProcMacroSource>,
 }
 
 struct BuildDataSnapshot {
@@ -2244,17 +2218,18 @@ struct BuildDataSnapshot {
     operation_keys: Option<(bool, Vec<ProcMacroSpawnKey>)>,
 }
 
-struct PreparedBuildDataWorkspace {
-    index: WorkspaceId,
+struct PreparedGraph {
     workspace: ProjectWorkspace,
     files: Arc<LoadedWorkspaceFiles>,
     source_root_config: SourceRootConfig,
     crate_graph: CrateGraphBuilder,
-    proc_macro_paths: ProcMacroPaths,
-    proc_macros: Vec<ProcMacroLoad>,
-    proc_macros_loaded: bool,
-    build_data_loaded: bool,
-    proc_macro_client: Option<Result<SharedProcMacroClient, ProcMacroLoadingError>>,
+}
+
+struct PreparedBuildDataWorkspace {
+    id: WorkspaceId,
+    graph: Option<PreparedGraph>,
+    source: Arc<ProcMacroSource>,
+    macros: Vec<ProcMacroLoad>,
 }
 
 struct PreparedBuildData {
@@ -2270,18 +2245,43 @@ enum BuildDataScope {
 
 #[derive(Debug, Clone)]
 struct ProcMacroSource {
-    client: Option<Result<SharedProcMacroClient, ProcMacroLoadingError>>,
+    load: Arc<SharedLoadConfig>,
+    key: Option<Result<ProcMacroSpawnKey, ProcMacroLoadingError>>,
+    client: Option<Result<Arc<ProcMacroClient>, ProcMacroLoadingError>>,
     paths: ProcMacroPaths,
 }
 
 impl ProcMacroSource {
+    fn key(&self) -> Option<&ProcMacroSpawnKey> {
+        self.key.as_ref()?.as_ref().ok()
+    }
+
+    fn bind(&mut self, rejected: &[Arc<ProcMacroClient>]) {
+        self.client = self.key.as_ref().map(|result| {
+            result
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|key| MacroPool::client(key, self.load.processes, rejected))
+        });
+    }
+
     fn server(&self) -> Option<Result<ProcMacroClient, ProcMacroLoadingError>> {
         self.client.as_ref().map(|client| {
             client
                 .as_ref()
-                .map(|(_, c)| c.as_ref().clone())
+                .map(|c| c.as_ref().clone())
                 .map_err(Clone::clone)
         })
+    }
+
+    fn pending(&self) -> Vec<ProcMacroLoad> {
+        collect_proc_macros(
+            &None,
+            self.paths.clone(),
+            &self.load.key.ignored_proc_macros,
+            self.load.macro_state(),
+            &|_| {},
+        )
     }
 }
 
@@ -2292,7 +2292,6 @@ pub(crate) struct SharedProcMacroLoadResponse {
 
 pub(crate) struct SharedProcMacroLoadRequest {
     workspaces: Vec<(WorkspaceId, Arc<ProcMacroSource>)>,
-    ignored_proc_macros: Vec<(Box<str>, Vec<Box<str>>)>,
 }
 
 impl SharedProcMacroLoadRequest {
@@ -2304,7 +2303,7 @@ impl SharedProcMacroLoadRequest {
                 let proc_macros = collect_proc_macros(
                     &source.server(),
                     source.paths.clone(),
-                    &self.ignored_proc_macros,
+                    &source.load.key.ignored_proc_macros,
                     ProcMacroLoadState::Ready,
                     &|path| progress(path.to_string()),
                 );
@@ -2316,8 +2315,7 @@ impl SharedProcMacroLoadRequest {
 }
 
 impl BuildDataSnapshot {
-    fn prepare(self, config: &SharedAnalyzerConfig) -> PreparedBuildData {
-        let load_config = config.load.to_load_cargo_config();
+    fn prepare(self) -> PreparedBuildData {
         let rebuild = self
             .operation_keys
             .as_ref()
@@ -2325,15 +2323,8 @@ impl BuildDataSnapshot {
         let rejected = if rebuild {
             self.workspaces
                 .iter()
-                .filter_map(|workspace| {
-                    workspace
-                        .proc_macro_client
-                        .as_ref()?
-                        .as_ref()
-                        .ok()
-                        .map(|(_, client)| Arc::clone(client))
-                })
-                .collect::<Vec<_>>()
+                .filter_map(|ws| ws.source.client.as_ref()?.as_ref().ok().cloned())
+                .collect()
         } else {
             Vec::new()
         };
@@ -2341,53 +2332,29 @@ impl BuildDataSnapshot {
             .workspaces
             .into_iter()
             .map(|snapshot| {
-                let source_root_config = workspace_source_root_config(&snapshot.workspace);
-                let existing_client = (!rebuild).then_some(snapshot.proc_macro_client).flatten();
-                let (client_state, proc_macro_server) = match existing_client {
-                    Some(Ok((key, client))) => (
-                        Some(Ok((key, Arc::clone(&client)))),
-                        Some(Ok(client.as_ref().clone())),
-                    ),
-                    Some(Err(error)) => (Some(Err(error.clone())), Some(Err(error))),
-                    None => match spawn_proc_macro_server(
-                        &snapshot.workspace,
-                        &config.cargo_config.extra_env,
-                        &load_config,
-                        &rejected,
-                    ) {
-                        Some(Ok((key, client))) => (
-                            Some(Ok((key, Arc::clone(&client)))),
-                            Some(Ok(client.as_ref().clone())),
-                        ),
-                        Some(Err(error)) => (Some(Err(error.clone())), Some(Err(error))),
-                        None => (None, None),
-                    },
-                };
-                let (crate_graph, proc_macro_paths) = snapshot.workspace.to_crate_graph(
-                    &mut |path| snapshot.files.existing_file_id(path),
-                    &config.cargo_config.extra_env,
-                );
-                let proc_macro_state = metadata_proc_macro_state(config);
-                let proc_macros = collect_proc_macros(
-                    &proc_macro_server,
-                    proc_macro_paths.clone(),
-                    &config.load.key.ignored_proc_macros,
-                    proc_macro_state,
-                    &|_| {},
-                );
-                let proc_macros_loaded = proc_macro_state != ProcMacroLoadState::NotYetBuilt
-                    || proc_macro_paths.is_empty();
+                let mut source = (*snapshot.source).clone();
+                if rebuild || source.client.is_none() {
+                    source.bind(&rejected);
+                }
+                let graph = snapshot.update.map(|(workspace, files)| {
+                    let source_root_config = workspace_source_root_config(&workspace);
+                    let (crate_graph, paths) = workspace.to_crate_graph(
+                        &mut |path| files.existing_file_id(path),
+                        &source.load.cargo.extra_env,
+                    );
+                    source.paths = paths;
+                    PreparedGraph {
+                        workspace,
+                        files,
+                        source_root_config,
+                        crate_graph,
+                    }
+                });
                 PreparedBuildDataWorkspace {
-                    index: snapshot.index,
-                    workspace: snapshot.workspace,
-                    files: snapshot.files,
-                    source_root_config,
-                    crate_graph,
-                    proc_macro_paths,
-                    proc_macros,
-                    proc_macros_loaded,
-                    build_data_loaded: snapshot.build_data_loaded,
-                    proc_macro_client: client_state,
+                    id: snapshot.id,
+                    graph,
+                    macros: source.pending(),
+                    source: Arc::new(source),
                 }
             })
             .collect();
@@ -2398,14 +2365,12 @@ impl BuildDataSnapshot {
     }
 }
 
-// Workspaces referring to the same proc-macro server executable (i.e. the same
-// sysroot) with an identical spawn environment share a single client, and thereby
-// a single set of server processes.
-fn metadata_proc_macro_state(config: &SharedAnalyzerConfig) -> ProcMacroLoadState {
-    match &config.load.key.proc_macro_server {
-        SharedAnalyzerProcMacroServerKey::None => ProcMacroLoadState::Disabled,
-        SharedAnalyzerProcMacroServerKey::Sysroot
-        | SharedAnalyzerProcMacroServerKey::Explicit(_) => ProcMacroLoadState::NotYetBuilt,
+impl SharedLoadConfig {
+    fn macro_state(&self) -> ProcMacroLoadState {
+        match &self.key.proc_macro_server {
+            SharedAnalyzerProcMacroServerKey::None => ProcMacroLoadState::Disabled,
+            _ => ProcMacroLoadState::NotYetBuilt,
+        }
     }
 }
 
@@ -2449,23 +2414,6 @@ fn proc_macro_spawn_key(
     };
 
     Some(Ok((path, workspace.toolchain.clone(), env)))
-}
-
-fn spawn_proc_macro_server(
-    workspace: &ProjectWorkspace,
-    extra_env: &FxHashMap<String, Option<String>>,
-    load_config: &LoadCargoConfig,
-    rejected: &[Arc<ProcMacroClient>],
-) -> Option<Result<SharedProcMacroClient, ProcMacroLoadingError>> {
-    let key = match proc_macro_spawn_key(workspace, extra_env, load_config)? {
-        Ok(key) => key,
-        Err(error) => return Some(Err(error)),
-    };
-
-    Some(
-        MacroPool::client(&key, load_config.proc_macro_processes, rejected)
-            .map(|client| (key, client)),
-    )
 }
 
 fn proc_macro_loading_error(error: impl ToString) -> ProcMacroLoadingError {
