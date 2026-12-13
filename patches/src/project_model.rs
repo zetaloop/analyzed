@@ -9,10 +9,7 @@ pub(super) fn patch(sources: &mut Sources) -> Result<()> {
         source
             .select(root())?
             .add_use("pub use environment::{Command, Environment};")?;
-        source
-            .select(root())?
-            .mount_module("mod tools", "tools.rs")?;
-        source.select(root())?.add_use("pub use tools::tool_path;")
+        source.select(root())?.mount_module("mod tools", "tools.rs")
     })?;
     sources.edit("src/sysroot.rs", |source| {
         let env = "environment: &crate::Environment";

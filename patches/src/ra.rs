@@ -31,6 +31,11 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
             Err(error) => return Err(error),
         }
     };
+    sources.edit("src/command.rs", |source| {
+        source
+            .select(item("spawn").call("with_context").closure().body())?
+            .set_value(r#"format!("Failed to spawn {program:?} {arguments:?}")"#)
+    })?;
     sources.edit("src/config.rs", patch_config_source)?;
     sources.edit("src/discover.rs", patch_discover_source)?;
     sources.edit("src/cli/ssr.rs", |source| {
@@ -49,7 +54,8 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     sources.edit("src/diagnostics.rs", patch_diagnostics_source)?;
     sources.edit("src/flycheck.rs", |source| {
         source.select(item("FlycheckActor::check_command").call("path"))?
-            .forward("project_model::tool_path", &["&cargo_options.extra_env"])?;
+            .forward("project_model::Environment::tool_path", &["&self.runtime.environment", "&cargo_options.extra_env"])?;
+        source.select(item("FlycheckActor::check_command").call("std::env::var_os"))?.forward("project_model::Environment::var_os", &["&self.runtime.environment"])?;
         source.select(root())?.mount_module("mod process", "flycheck/process.rs")?;
         source.select(item("CheckMessage"))?.add_attribute("#[derive(Clone)]")?;
         let parameter="runtime: crate::shared_analyzer::SharedAnalyzerRuntimeWeak";
@@ -59,13 +65,17 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
         source.select(item("FlycheckActor"))?.add_field(parameter)?;
         source.select(item("FlycheckActor::new").record("FlycheckActor"))?.add_field("runtime")?;
         source.select(item("FlycheckActor").field("command_handle"))?.set_type("Option<process::Subscription>")?;
-        source.select(item("FlycheckActor::run").call("CommandHandle::spawn"))?.forward("process::Subscription::spawn",&["self.runtime.check_inputs(&self.root, self.config.invocation_strategy() == InvocationStrategy::Once, saved_file.is_some())"])?;
+        source.select(item("FlycheckActor::run").call("CommandHandle::spawn"))?.forward("process::Subscription::spawn",&["&self.runtime.environment", "self.runtime.check_inputs(&self.root, self.config.invocation_strategy() == InvocationStrategy::Once, saved_file.is_some())"])?;
         Ok(())
     })?;
     sources.edit("src/test_runner.rs", |source| {
+        let new = item("CargoTestHandle::new");
         source
-            .select(item("CargoTestHandle::new").call("path"))?
-            .forward("project_model::tool_path", &["&options.extra_env"])
+            .select(new.clone())?
+            .add_parameter("sysroot: &project_model::Sysroot")?;
+        source
+            .select(new.call("toolchain::command"))?
+            .set_value("sysroot.tool(Tool::Cargo, root, &options.extra_env).0")
     })?;
     sources.edit("src/global_state.rs", patch_global_state_source)?;
     sources.edit("src/mem_docs.rs", |source| {
@@ -73,6 +83,9 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     })?;
     let pool = sources.read("src/task_pool.rs")?;
     sources.edit("src/main_loop.rs", |source| {
+        source
+            .select(item("GlobalState::handle_task").call("spawn"))?
+            .add_argument("&self.config.environment")?;
         patch_main_loop_source(source, &pool)
     })?;
     sources.edit("src/op_queue.rs", patch_op_queue_source)?;
@@ -280,6 +293,12 @@ fn patch_config_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_discover_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(item("DiscoverCommand::spawn"))?
+        .add_parameter("environment: &project_model::Environment")?;
+    source
+        .select(item("DiscoverCommand::spawn").call("toolchain::command"))?
+        .wrap("environment.command(_).0")?;
     source
         .select(item("DiscoverArgument").variant("Buildfile"))?
         .add_attribute("#[allow(dead_code)]")?;
@@ -1012,6 +1031,25 @@ fn patch_request_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     source
         .select(item("handle_run_test").call("as_ref").references("ws"))?
         .set_value("ws.cargo_version()")?;
+    source
+        .select(item("handle_run_test").call("CargoTestHandle::new"))?
+        .add_argument("&ws.sysroot")?;
+    let format = item("run_rustfmt");
+    source.select(format.clone().call("path"))?.forward(
+        "project_model::Environment::tool_path",
+        &[
+            "&snap.config.environment",
+            "snap.config.extra_env(source_root_id)",
+        ],
+    )?;
+    source
+        .select(
+            format
+                .binding("command")
+                .value()
+                .has(root().call("rustfmt")),
+        )?
+        .wrap("snap.config.environment.command(_)")?;
     let save = item("handle_memory_usage")
         .if_expr()
         .has(root().condition().call("dhat_output_file"));

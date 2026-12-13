@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex, Weak},
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct CommandKey {
     program: OsString,
     args: Vec<OsString>,
@@ -41,18 +41,23 @@ pub(super) struct Subscription {
 
 impl fmt::Debug for Subscription {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.run.key.fmt(f)
+        f.debug_struct("Subscription")
+            .field("program", &self.run.key.program)
+            .field("args", &self.run.key.args)
+            .finish()
     }
 }
 
 impl Subscription {
     pub(super) fn spawn(
+        environment: &project_model::Environment,
         inputs: Vec<Arc<()>>,
-        command: Command,
+        mut command: Command,
         parser: CheckParser,
         sender: Sender<CheckMessage>,
         output: Option<Utf8PathBuf>,
     ) -> anyhow::Result<Self> {
+        environment.apply(&mut command);
         let key = CommandKey {
             program: command.get_program().into(),
             args: command.get_args().map(Into::into).collect(),

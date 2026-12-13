@@ -5,10 +5,6 @@ use paths::{AbsPath, Utf8PathBuf};
 use rustc_hash::FxHashMap;
 use toolchain::Tool;
 
-pub fn tool_path(extra_env: &FxHashMap<String, Option<String>>, tool: Tool) -> Utf8PathBuf {
-    Environment::INHERIT.tool_path(extra_env, tool)
-}
-
 impl Environment {
     pub fn tool_path(
         &self,

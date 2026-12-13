@@ -673,6 +673,7 @@ pub(crate) struct SharedAnalyzerRuntime {
 }
 
 pub(crate) struct SharedAnalyzerRuntimeWeak {
+    pub(crate) environment: project_model::Environment,
     session: Weak<SharedAnalyzerRuntimeSession>,
 }
 
@@ -930,6 +931,15 @@ impl SharedAnalyzerRuntime {
     pub(crate) fn downgrade(&self) -> SharedAnalyzerRuntimeWeak {
         SharedAnalyzerRuntimeWeak {
             session: Arc::downgrade(&self.session),
+            environment: self
+                .session
+                .registry_lease
+                .key
+                .shared_world
+                .cargo
+                .0
+                .environment
+                .clone(),
         }
     }
 
