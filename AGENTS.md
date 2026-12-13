@@ -1,20 +1,20 @@
 # analyzed
 
-`analyzed` is a drop-in replacement for rust-analyzer that runs analysis in a shared background daemon. Each connected client runs an upstream rust-analyzer session loop inside the daemon, while sessions with compatible Cargo, build-script, and proc-macro settings share one underlying analysis database.
+`analyzed` is a drop-in replacement for rust-analyzer that runs analysis in a shared background daemon. Each connected client runs an upstream rust-analyzer session loop against the same analysis database.
 
 Each release pins one upstream `ra_ap_*` version and passes the upstream test suites. External editor behavior, configuration, CLI subcommands, and diagnostics match standalone `rust-analyzer`.
 
 ## Architecture
 
-`SharedWorld` is the database sharing boundary. It owns one `AnalysisHost`, one `RootDatabase`, and the workspaces loaded under a `SharedAnalyzerWorldKey`.
+`SharedWorld` owns the daemon's `AnalysisHost`, `RootDatabase`, and disk inputs. A workspace can have several active loads for the same manifest.
 
-- Sessions with different toolchains, Cargo configuration, build-script mode, `procMacro.server`, `procMacro.ignored`, or `procMacro.attributes.enable` get separate worlds.
-- A session is a view over a `SharedWorld` rather than a separate database. Workspace roots, `linkedProjects`, `detachedFiles`, `files.exclude`, worker thread counts, and client IDE preferences belong to the view.
+- The project source and effective load configuration identify a workspace load. Cargo operations are ordered within a load configuration. A session owns its active loads and sees only their crates, subject to `files.exclude`.
+- The editor's process environment belongs to tool invocations. Keep it out of status responses and command diagnostics. Only values intended for compilation belong in crate inputs.
 - Loaded workspaces merge their source roots and crate graphs into the shared database. Each on-disk path maps to one shared base `FileId`; crate targets with distinct compilation inputs (features, `cfg`, environment, `OUT_DIR`, dependencies) remain distinct `Crate` entries, and semantic queries scope visibility through the session's `CrateView`.
 - Open files read from the shared base inputs while their text and line endings match disk. Unsaved buffers allocate session-local overlay file IDs and dependent crate targets for that session's view, dropping back to the base inputs once the buffer matches disk again.
 - All database writes go through `SharedWorld` so reader cancellation, view generations, disk watcher updates, and overlay rebuilds stay coordinated.
 - Proc-macro server pools are shared across the daemon process by server binary, toolchain, and spawn environment, and resize dynamically to the highest `procMacro.processes` count among active sessions using each pool.
-- Type interner GC is process-wide and runs only while every world is idle. Never hold a live `Analysis` snapshot while acquiring another world lock or GC permit.
+- Type interner GC is process-wide and includes standalone databases. Acquire the GC permit before the world lock and release live `Analysis` snapshots before requesting another permit.
 
 ## Patching
 

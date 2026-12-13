@@ -2,7 +2,7 @@
 
 `analyzed` is a drop-in replacement for [rust-analyzer](https://github.com/rust-lang/rust-analyzer) that runs analysis through a shared daemon.
 
-Standalone rust-analyzer loads the standard library, dependency crates, and inferred types separately for every editor window. `analyzed` keeps that state in one background daemon so compatible sessions reuse the same loaded crates and analysis database.
+Standalone rust-analyzer loads the standard library and dependencies separately for each editor window. `analyzed` shares a single analysis database across windows, even when projects use different toolchains, targets, or Cargo features.
 
 ## Installation
 
@@ -25,7 +25,7 @@ Each release pins a single rust-analyzer release; `cargo patches` generates the 
 
 Point your editor's rust-analyzer binary setting at `analyzed`. The first session starts the daemon in the background automatically.
 
-When loading a workspace, checking code, or running tests, `analyzed` checks `CARGO` first, then searches `PATH` and finally `$CARGO_HOME/bin`. It applies `cargo.extraEnv` before lookup. `check.extraEnv` applies only to checks.
+Each editor session starts its tools with the environment it inherited from the editor. For workspace loading, checks, and tests, `analyzed` applies `cargo.extraEnv`, then looks for Cargo in `CARGO`, `PATH`, and `$CARGO_HOME/bin`, in that order. `check.extraEnv` applies only to checks.
 
 The daemon stays running after editors close, and new sessions attach to an existing daemon if one is already listening. Run `analyzed stop` before upgrading `analyzed` so the running daemon exits and the next session launches the new binary.
 
@@ -41,12 +41,9 @@ The daemon listens on an OS-managed per-user endpoint (`analyzed.<UID>` on Unix,
 
 ## Sharing
 
-Sessions share an analysis database when their toolchain, Cargo configuration, build-script mode, and proc-macro settings match:
+You can open the same project with different features in two windows. Each window sees its own configuration, and dependencies with identical inputs share analysis. A different build environment can cause Cargo to run again.
 
-- **Shared within one database**: different workspace roots, nested crates, `linkedProjects`, `detachedFiles`, `files.exclude`, `procMacro.processes`, thread counts, and editor display or diagnostic settings.
-- **Isolated into separate databases**: a different toolchain or sysroot, `--target`, Cargo feature set, `.cargo/config.toml` (`cargo.configPath`), `cargo.extraEnv` or `cargo.extraArgs`, build-script configuration, `procMacro.server`, `procMacro.ignored`, or `procMacro.attributes.enable`.
-
-Run `analyzed status` to inspect active databases, loaded workspaces, and attached client counts.
+If two configurations overwrite each other's generated source files, give them separate build directories. For example, set `cargo.targetDir` per window when Cargo uses its default build directory layout.
 
 ## License
 
