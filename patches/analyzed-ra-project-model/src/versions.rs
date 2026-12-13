@@ -7,8 +7,25 @@ pub(super) fn sysroot_cargo(sysroot: &Sysroot, config: &CargoConfig) -> Option<V
 }
 
 impl CargoWorkspace {
-    pub(super) fn with_version(mut self, version: Option<Version>) -> Self {
+    pub(super) fn with_toolchain(
+        mut self,
+        version: Option<Version>,
+        sysroot: &Sysroot,
+        config: &CargoConfig,
+    ) -> Self {
         self.version = version;
+        let cargo = sysroot.program(&config.extra_env, Tool::Cargo);
+        let mut rustup = sysroot.tool(Tool::Rustup, self.workspace_root(), &config.extra_env);
+        rustup.args(["which", "cargo"]);
+        // Keep invoking the proxy, but expose the toolchain executable to env!("CARGO").
+        self.cargo_path = if same_file::is_same_file(&cargo, rustup.get_program()).unwrap_or(false)
+            && let Ok(path) = utf8_stdout(&mut rustup)
+            && !path.is_empty()
+        {
+            path.into()
+        } else {
+            cargo
+        };
         self
     }
 }

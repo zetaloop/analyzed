@@ -137,6 +137,12 @@ fn main() -> Result<()> {
                     .unwrap()
                     .insert("smallvec".into(), "1".into());
             }
+            if *name == "analyzed-ra-project-model" {
+                manifest["dependencies"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("same-file".into(), "1".into());
+            }
             if *name == "analyzed-ra-proc-macro-api" {
                 manifest.insert("dev-dependencies".into(), toml::toml! {
                     proc-macro-api = { package = "analyzed-ra-proc-macro-api", path = ".", features = ["in-ra", "in-proc-macro-srv"] }

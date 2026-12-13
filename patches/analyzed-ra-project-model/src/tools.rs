@@ -1,6 +1,6 @@
 use std::env;
 
-use crate::{Environment, Sysroot, environment::Command};
+use crate::{CargoConfig, Environment, Sysroot, environment::Command};
 use paths::{AbsPath, Utf8PathBuf};
 use rustc_hash::FxHashMap;
 use toolchain::Tool;
@@ -38,9 +38,23 @@ impl Sysroot {
         Self::discover_in(dir, extra_env, &Environment::INHERIT)
     }
 
-    pub(crate) fn with_environment(mut self, environment: &Environment) -> Self {
-        self.environment = environment.clone();
+    pub(crate) fn with_environment(mut self, config: &CargoConfig) -> Self {
+        self.environment = config.environment.clone();
+        self.cargo = Some(self.environment.tool_path(&config.extra_env, Tool::Cargo));
         self
+    }
+
+    pub(crate) fn program(
+        &self,
+        envs: &FxHashMap<String, Option<String>>,
+        tool: Tool,
+    ) -> Utf8PathBuf {
+        if let Tool::Cargo = tool
+            && let Some(path) = &self.cargo
+        {
+            return path.clone();
+        }
+        self.environment.tool_path(envs, tool)
     }
 
     pub fn tool(

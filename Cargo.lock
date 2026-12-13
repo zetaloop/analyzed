@@ -468,6 +468,7 @@ dependencies = [
  "ra_ap_stdx",
  "ra_ap_toolchain",
  "rustc-hash 2.1.4",
+ "same-file",
  "semver",
  "serde",
  "serde_derive",

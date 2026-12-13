@@ -13,28 +13,32 @@ pub(super) fn patch(sources: &mut Sources) -> Result<()> {
     })?;
     sources.edit("src/sysroot.rs", |source| {
         let env = "environment: &crate::Environment";
-        source
-            .select(item("Sysroot"))?
-            .add_field("pub(crate) environment: crate::Environment")?;
-        for method in ["empty", "assemble"] {
-            source
-                .select(item(&format!("Sysroot::{method}")).record("Sysroot"))?
-                .add_field("environment: crate::Environment::INHERIT")?;
-        }
-        source
-            .select(item("Sysroot::load_workspace").pattern("Self"))?
-            .add_field("environment: _")?;
-        for method in ["prefer_proxy", "path"] {
-            source.select(item("Sysroot::tool").call(method))?.forward(
-                "crate::Environment::tool_path",
-                &["&self.environment", "envs"],
-            )?;
-        }
-        for method in [
-            "Sysroot::tool",
-            "Sysroot::tool_path",
-            "Sysroot::set_workspace",
+        for (name, ty, init) in [
+            (
+                "environment",
+                "crate::Environment",
+                "crate::Environment::INHERIT",
+            ),
+            ("cargo", "Option<Utf8PathBuf>", "None"),
         ] {
+            source
+                .select(item("Sysroot"))?
+                .add_field(&format!("pub(crate) {name}: {ty}"))?;
+            for method in ["empty", "assemble"] {
+                source
+                    .select(item(&format!("Sysroot::{method}")).record("Sysroot"))?
+                    .add_field(&format!("{name}: {init}"))?;
+            }
+            source
+                .select(item("Sysroot::load_workspace").pattern("Self"))?
+                .add_field(&format!("{name}: _"))?;
+        }
+        for method in ["prefer_proxy", "path"] {
+            source
+                .select(item("Sysroot::tool").call(method))?
+                .forward("Self::program", &["self", "envs"])?;
+        }
+        for method in ["Sysroot::tool", "Sysroot::set_workspace"] {
             source
                 .select(item(method).call("var_os"))?
                 .forward("crate::Environment::var_os", &["&self.environment"])?;
@@ -46,9 +50,8 @@ pub(super) fn patch(sources: &mut Sources) -> Result<()> {
         source
             .select(item("Sysroot::tool"))?
             .rename("tool_command")?;
-        source
-            .select(item("Sysroot::tool_path").call("toolchain::command"))?
-            .wrap("self.environment.command(_)")?;
+        source.select(item("Sysroot::tool_path"))?.remove()?;
+        source.select(root().import("Env"))?.remove()?;
         for method in ["Sysroot::discover", "Sysroot::discover_with_src_override"] {
             source.select(item(method))?.add_parameter(env)?;
             source
@@ -103,7 +106,9 @@ pub(super) fn patch(sources: &mut Sources) -> Result<()> {
         source.select(new.call("for_each").closure().body())?.set_value("{ match val { Some(val) => command.env(var, val), None => command.env_remove(var) }; }")?;
         source.select(item("FetchMetadata::exec").call("spawn_with_streaming_output").call("cargo_command"))?.wrap("_.0")?;
         source.select(item("CargoWorkspace"))?.add_field("pub(crate) version: Option<semver::Version>")?;
-        source.select(item("CargoWorkspace::new").record("CargoWorkspace"))?.add_field("version: None")
+        source.select(item("CargoWorkspace::new").record("CargoWorkspace"))?.add_field("version: None")?;
+        source.select(item("CargoWorkspace"))?.add_field("pub(crate) cargo_path: Utf8PathBuf")?;
+        source.select(item("CargoWorkspace::new").record("CargoWorkspace"))?.add_field("cargo_path: Tool::Cargo.name().into()")
     })?;
     sources.edit("src/build_dependencies.rs", |source| {
         source
@@ -189,7 +194,7 @@ pub(super) fn patch(sources: &mut Sources) -> Result<()> {
         ] {
             source
                 .select(item(name).binding("sysroot").value())?
-                .wrap("_.with_environment(&config.environment)")?;
+                .wrap("_.with_environment(config)")?;
         }
         source
             .select(
@@ -226,11 +231,21 @@ pub(super) fn patch(sources: &mut Sources) -> Result<()> {
                         .value()
                         .call("CargoWorkspace::new"),
                 )?
-                .wrap("_.with_version(toolchain)")?;
+                .wrap("_.with_toolchain(toolchain, &sysroot, config)")?;
             source
                 .select(load.record("ProjectWorkspace").field("toolchain"))?
                 .set_value("rustc_version")?;
         }
+        let graph = item("cargo_to_crate_graph");
+        for function in ["add_target_crate_root", "handle_rustc_crates"] {
+            source
+                .select(graph.clone().call(function).argument("cargo_path"))?
+                .set_value("&cargo.cargo_path")?;
+        }
+        let path = root().binding("cargo_path");
+        source
+            .select(graph.body().region(path.clone().before(), path.after()))?
+            .remove()?;
         source
             .select(
                 item("ProjectWorkspace::load_inline")
