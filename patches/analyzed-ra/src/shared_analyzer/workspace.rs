@@ -85,6 +85,7 @@ impl SharedWorld {
                     .remove(&id)
                     .map(|ws| (ws, loaded._vfs.clone()));
                 BuildDataWorkspace {
+                    load: loaded.load.clone(),
                     id,
                     update,
                     source: loaded.input.proc_macro_source.clone(),
@@ -121,7 +122,7 @@ impl SharedWorld {
                 loaded.input.build_data_loaded = true;
             }
             loaded.input.proc_macros = prepared.macros;
-            loaded.input.proc_macros_loaded = prepared.source.load.macro_state()
+            loaded.input.proc_macros_loaded = loaded.load.macro_state()
                 == ProcMacroLoadState::Disabled
                 || prepared.source.paths.is_empty();
             loaded.summary.proc_macro_server =
@@ -191,7 +192,13 @@ impl SharedWorld {
                 let workspace = self.loaded_workspaces.get(index)?;
                 let pending =
                     workspace.input.build_data_loaded && !workspace.input.proc_macros_loaded;
-                pending.then(|| (index.clone(), workspace.input.proc_macro_source.clone()))
+                pending.then(|| {
+                    (
+                        index.clone(),
+                        workspace.input.proc_macro_source.clone(),
+                        workspace.load.clone(),
+                    )
+                })
             })
             .collect::<Vec<_>>();
         (!workspaces.is_empty()).then(|| SharedProcMacroLoadRequest { workspaces })
@@ -282,12 +289,11 @@ impl SharedWorld {
         let packages = workspace.n_packages();
         let load_config = config.load.to_load_cargo_config();
         let mut source = ProcMacroSource {
-            load: config.load.clone(),
             key: proc_macro_spawn_key(&workspace, &config.load.cargo.extra_env, &load_config),
             client: None,
             paths: ProcMacroPaths::default(),
         };
-        source.bind(rejected_proc_macro_clients);
+        source.bind(config.load.processes, rejected_proc_macro_clients);
         let session_workspace = workspace.clone();
         let loaded = load_workspace_change(
             workspace,
@@ -319,6 +325,7 @@ impl SharedWorld {
             scope: Arc::new(scan::ScanScope::new(loaded.entries, loaded.graph_roots)),
             texts: loaded.file_texts.into_iter().collect(),
             workspace: LoadedWorkspace {
+                load: config.load.clone(),
                 summary: WorkspaceSummary {
                     root: summary_root,
                     manifest: manifest_path,
@@ -358,7 +365,7 @@ impl SharedWorld {
                 continue;
             }
             Arc::make_mut(source).client = None;
-            workspace.input.proc_macros = source.pending();
+            workspace.input.proc_macros = source.pending(&workspace.load);
             workspace.input.proc_macros_loaded = source.paths.is_empty();
             workspace.summary.proc_macro_server = false;
         }

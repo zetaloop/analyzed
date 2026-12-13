@@ -319,7 +319,7 @@ impl PreparedWorkspaceLoad {
 
 impl LoadedWorkspace {
     fn rebuild_scanned_graph(&mut self) {
-        let load = &self.input.proc_macro_source.load;
+        let load = &self.load;
         let (graph, paths) = self.workspace.to_crate_graph(
             &mut |path| self._vfs.existing_file_id(path),
             &load.cargo.extra_env,

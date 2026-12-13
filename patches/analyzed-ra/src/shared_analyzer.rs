@@ -2162,6 +2162,7 @@ impl MacroPool {
     }
 }
 struct LoadedWorkspace {
+    load: Arc<SharedLoadConfig>,
     build_inputs: Arc<()>,
     immutable: Vec<vfs::loader::Entry>,
     crates: FxHashMap<ide::Crate, Revision>,
@@ -2208,6 +2209,7 @@ struct PreparedWorkspaceLoad {
 }
 
 struct BuildDataWorkspace {
+    load: Arc<SharedLoadConfig>,
     id: WorkspaceId,
     update: Option<(ProjectWorkspace, Arc<LoadedWorkspaceFiles>)>,
     source: Arc<ProcMacroSource>,
@@ -2245,7 +2247,6 @@ enum BuildDataScope {
 
 #[derive(Debug, Clone)]
 struct ProcMacroSource {
-    load: Arc<SharedLoadConfig>,
     key: Option<Result<ProcMacroSpawnKey, ProcMacroLoadingError>>,
     client: Option<Result<Arc<ProcMacroClient>, ProcMacroLoadingError>>,
     paths: ProcMacroPaths,
@@ -2256,12 +2257,12 @@ impl ProcMacroSource {
         self.key.as_ref()?.as_ref().ok()
     }
 
-    fn bind(&mut self, rejected: &[Arc<ProcMacroClient>]) {
+    fn bind(&mut self, processes: usize, rejected: &[Arc<ProcMacroClient>]) {
         self.client = self.key.as_ref().map(|result| {
             result
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(|key| MacroPool::client(key, self.load.processes, rejected))
+                .and_then(|key| MacroPool::client(key, processes, rejected))
         });
     }
 
@@ -2274,12 +2275,12 @@ impl ProcMacroSource {
         })
     }
 
-    fn pending(&self) -> Vec<ProcMacroLoad> {
+    fn pending(&self, load: &SharedLoadConfig) -> Vec<ProcMacroLoad> {
         collect_proc_macros(
             &None,
             self.paths.clone(),
-            &self.load.key.ignored_proc_macros,
-            self.load.macro_state(),
+            &load.key.ignored_proc_macros,
+            load.macro_state(),
             &|_| {},
         )
     }
@@ -2291,7 +2292,7 @@ pub(crate) struct SharedProcMacroLoadResponse {
 }
 
 pub(crate) struct SharedProcMacroLoadRequest {
-    workspaces: Vec<(WorkspaceId, Arc<ProcMacroSource>)>,
+    workspaces: Vec<(WorkspaceId, Arc<ProcMacroSource>, Arc<SharedLoadConfig>)>,
 }
 
 impl SharedProcMacroLoadRequest {
@@ -2299,11 +2300,11 @@ impl SharedProcMacroLoadRequest {
         let workspaces = self
             .workspaces
             .into_iter()
-            .map(|(id, source)| {
+            .map(|(id, source, load)| {
                 let proc_macros = collect_proc_macros(
                     &source.server(),
                     source.paths.clone(),
-                    &source.load.key.ignored_proc_macros,
+                    &load.key.ignored_proc_macros,
                     ProcMacroLoadState::Ready,
                     &|path| progress(path.to_string()),
                 );
@@ -2334,13 +2335,13 @@ impl BuildDataSnapshot {
             .map(|snapshot| {
                 let mut source = (*snapshot.source).clone();
                 if rebuild || source.client.is_none() {
-                    source.bind(&rejected);
+                    source.bind(snapshot.load.processes, &rejected);
                 }
                 let graph = snapshot.update.map(|(workspace, files)| {
                     let source_root_config = workspace_source_root_config(&workspace);
                     let (crate_graph, paths) = workspace.to_crate_graph(
                         &mut |path| files.existing_file_id(path),
-                        &source.load.cargo.extra_env,
+                        &snapshot.load.cargo.extra_env,
                     );
                     source.paths = paths;
                     PreparedGraph {
@@ -2353,7 +2354,7 @@ impl BuildDataSnapshot {
                 PreparedBuildDataWorkspace {
                     id: snapshot.id,
                     graph,
-                    macros: source.pending(),
+                    macros: source.pending(&snapshot.load),
                     source: Arc::new(source),
                 }
             })
