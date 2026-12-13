@@ -87,15 +87,16 @@ impl SharedBaseFileIds {
     }
 }
 
+type Completion = Arc<OnceLock<()>>;
+
+#[derive(Default)]
 pub(crate) struct SharedAnalyzerReload {
-    pending_loads: Vec<Arc<SharedAnalyzerWorkspaceLoad>>,
-    pending_normal_operations: Vec<Arc<SharedAnalyzerReload>>,
+    pending: Vec<Completion>,
     phase: Mutex<()>,
     keys: Mutex<Vec<ProcMacroSpawnKey>>,
     generation: AtomicU64,
     turn_ready: AtomicBool,
-    result: Mutex<Option<Result<Vec<usize>, String>>>,
-    ready: Condvar,
+    done: Completion,
 }
 
 #[derive(Clone)]
@@ -758,24 +759,20 @@ impl SharedAnalyzerRuntimeSession {
         }
     }
 
-    fn cancel_operations(&self, registry: &SharedAnalyzerRegistry, error: &anyhow::Error) {
+    fn cancel_operations(&self, registry: &SharedAnalyzerRegistry) {
         for slot in [&self.reload, &self.next_reload, &self.rebuild] {
             if let Ok(mut slot) = slot.lock()
                 && let Some(operation) = slot.take()
                 && !operation.finished()
             {
-                registry.cancel_operation(&self.registry_lease.key, &operation, error);
+                registry.cancel_operation(&self.registry_lease.key, &operation);
             }
         }
         if let Ok(mut normal) = self.normal.lock()
             && let Some(operation) = normal.take()
             && !operation.finished()
         {
-            registry.finish_normal_operation(
-                &self.registry_lease.key,
-                &operation,
-                &Err(anyhow::format_err!("{error:#}")),
-            );
+            registry.finish_normal_operation(&self.registry_lease.key, &operation);
         }
     }
 }
@@ -785,10 +782,7 @@ impl Drop for SharedAnalyzerRuntimeSession {
         self.retire();
         let lease = &self.registry_lease;
         if let Some(registry) = lease.registry.upgrade() {
-            self.cancel_operations(
-                &registry,
-                &anyhow::format_err!("shared analyzer session dropped"),
-            );
+            self.cancel_operations(&registry);
         }
         let removed = self.world.lock().is_ok_and(|mut world| {
             if world
@@ -930,11 +924,7 @@ impl SharedAnalyzerRuntime {
                     anyhow::format_err!("shared reload mutex is poisoned: {error}")
                 })?;
             if next.is_some() {
-                registry.cancel_operation(
-                    &lease.key,
-                    &operation,
-                    &anyhow::format_err!("shared reload request was coalesced"),
-                );
+                registry.cancel_operation(&lease.key, &operation);
                 return Ok(None);
             }
             *next = Some(Arc::clone(&operation));
@@ -1098,8 +1088,7 @@ impl SharedAnalyzerRuntime {
             return false;
         };
         let notify = result.is_ok();
-        let result = result.map(|_| self.session.workspace_indexes.clone());
-        let finished = registry.finish_normal_operation(&lease.key, &operation, &result);
+        let finished = registry.finish_normal_operation(&lease.key, &operation);
         if !finished && !operation.finished() {
             *normal = Some(operation);
         } else if finished && notify {
@@ -1239,12 +1228,11 @@ impl SharedAnalyzerRuntime {
             })
     }
 
-    pub(crate) fn cancel_operations(&self, reason: &str) {
+    pub(crate) fn cancel_operations(&self) {
         let Some(registry) = self.session.registry_lease.registry.upgrade() else {
             return;
         };
-        self.session
-            .cancel_operations(&registry, &anyhow::format_err!("{reason}"));
+        self.session.cancel_operations(&registry);
     }
 
     pub(crate) fn transfer_operations(&self, target: &Self) {
@@ -1316,12 +1304,7 @@ impl SharedAnalyzerRuntime {
             || rebuild
                 .as_ref()
                 .is_some_and(|own| Arc::ptr_eq(own, &active))
-            || normal.as_ref().is_some_and(|own| {
-                active
-                    .pending_normal_operations
-                    .iter()
-                    .any(|pending| Arc::ptr_eq(pending, own))
-            }))
+            || normal.as_ref().is_some_and(|own| active.follows(own)))
     }
 
     fn commit_operation<T>(
@@ -1400,8 +1383,7 @@ impl SharedAnalyzerRuntime {
             return false;
         };
         let succeeded = result.is_ok();
-        let result = result.map(|_| self.session.workspace_indexes.clone());
-        let finished = registry.finish_operation(&lease.key, &operation, &result);
+        let finished = registry.finish_operation(&lease.key, &operation);
         if !finished && !operation.finished() {
             *slot = Some(operation);
         } else if finished && succeeded && notify {

@@ -55,15 +55,10 @@ struct SharedAnalyzerWorkspaceLoadKey {
     project: String,
 }
 
-pub(super) enum SharedAnalyzerWorkspaceLoadEvent {
-    Progress(String),
-    Finished,
-}
-
 pub(super) struct SharedAnalyzerWorkspaceLoad<T = usize> {
-    result: Mutex<Option<Result<T, String>>>,
-    listeners: Mutex<Vec<crossbeam_channel::Sender<SharedAnalyzerWorkspaceLoadEvent>>>,
-    ready: Condvar,
+    result: OnceLock<Result<T, String>>,
+    listeners: Mutex<Vec<crossbeam_channel::Sender<String>>>,
+    done: Completion,
 }
 
 struct SharedAnalyzerWorkspaceLoadGuard<'a> {
@@ -277,7 +272,7 @@ impl SharedAnalyzerRegistry {
             None => self.enqueue_operation(key.clone())?,
         };
         if let Err(error) = self.wait_operation_ready(&key.shared_world, &reload) {
-            self.cancel_operation(&key, &reload, &error);
+            self.cancel_operation(&key, &reload);
             return Err(error);
         }
         reload.turn_ready.store(true, Ordering::SeqCst);
@@ -295,7 +290,7 @@ impl SharedAnalyzerRegistry {
         })();
         if let Err(error) = &result {
             if !continued {
-                self.finish_operation(&key, &reload, &Err(anyhow::format_err!("{error:#}")));
+                self.finish_operation(&key, &reload);
             }
             return Err(anyhow::format_err!("{error:#}"));
         }
@@ -308,21 +303,24 @@ impl SharedAnalyzerRegistry {
     ) -> anyhow::Result<Arc<SharedAnalyzerReload>> {
         let mut state = self.state()?;
         let world_key = key.shared_world.clone();
-        let pending_loads = state
+        let pending = state
             .loads
             .iter()
-            .filter(|(load_key, _)| load_key.world == world_key)
-            .map(|(_, load)| Arc::clone(load))
+            .filter(|(key, _)| key.world == world_key)
+            .map(|(_, load)| load.done.clone())
+            .chain(
+                state
+                    .normal_operations
+                    .get(&world_key)
+                    .into_iter()
+                    .flatten()
+                    .map(|op| op.done.clone()),
+            )
             .collect();
-        let pending_normal_operations = state
-            .normal_operations
-            .get(&world_key)
-            .cloned()
-            .unwrap_or_default();
-        let operation = Arc::new(SharedAnalyzerReload::new(
-            pending_loads,
-            pending_normal_operations,
-        ));
+        let operation = Arc::new(SharedAnalyzerReload {
+            pending,
+            ..Default::default()
+        });
         state
             .operations
             .entry(world_key)
@@ -336,11 +334,8 @@ impl SharedAnalyzerRegistry {
         world_key: &SharedAnalyzerWorldKey,
         operation: &Arc<SharedAnalyzerReload>,
     ) -> anyhow::Result<()> {
-        for load in &operation.pending_loads {
-            let _ = load.wait();
-        }
-        for normal_operation in &operation.pending_normal_operations {
-            let _ = normal_operation.wait();
+        for done in &operation.pending {
+            done.wait();
         }
         loop {
             let predecessor = {
@@ -364,7 +359,7 @@ impl SharedAnalyzerRegistry {
             };
             let predecessor = predecessor
                 .ok_or_else(|| anyhow::format_err!("shared operation queue is empty"))?;
-            let _ = predecessor.wait();
+            predecessor.done.wait();
         }
     }
 
@@ -418,7 +413,7 @@ impl SharedAnalyzerRegistry {
         key: SharedAnalyzerBackendKey,
     ) -> anyhow::Result<Arc<SharedAnalyzerReload>> {
         let mut state = self.state()?;
-        let operation = Arc::new(SharedAnalyzerReload::new(Vec::new(), Vec::new()));
+        let operation = Arc::new(SharedAnalyzerReload::default());
         state
             .normal_operations
             .entry(key.shared_world)
@@ -441,17 +436,13 @@ impl SharedAnalyzerRegistry {
         else {
             return Ok(true);
         };
-        Ok(active
-            .pending_normal_operations
-            .iter()
-            .any(|pending| Arc::ptr_eq(pending, operation)))
+        Ok(active.follows(operation))
     }
 
     pub(super) fn finish_normal_operation(
         &self,
         key: &SharedAnalyzerBackendKey,
         operation: &Arc<SharedAnalyzerReload>,
-        result: &anyhow::Result<Vec<usize>>,
     ) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
@@ -465,7 +456,7 @@ impl SharedAnalyzerRegistry {
         else {
             return false;
         };
-        operation.finish(result);
+        operation.done.set(()).unwrap();
         operations.remove(index);
         if operations.is_empty() {
             state.normal_operations.remove(&key.shared_world);
@@ -490,7 +481,6 @@ impl SharedAnalyzerRegistry {
         &self,
         key: &SharedAnalyzerBackendKey,
         operation: &Arc<SharedAnalyzerReload>,
-        result: &anyhow::Result<Vec<usize>>,
     ) -> bool {
         let Ok(_phase) = operation.phase.lock() else {
             return false;
@@ -507,7 +497,7 @@ impl SharedAnalyzerRegistry {
         {
             return false;
         }
-        operation.finish(result);
+        operation.done.set(()).unwrap();
         queue.pop_front();
         if queue.is_empty() {
             state.operations.remove(&key.shared_world);
@@ -520,7 +510,6 @@ impl SharedAnalyzerRegistry {
         &self,
         key: &SharedAnalyzerBackendKey,
         operation: &Arc<SharedAnalyzerReload>,
-        error: &anyhow::Error,
     ) {
         let Ok(_phase) = operation.phase.lock() else {
             return;
@@ -537,7 +526,7 @@ impl SharedAnalyzerRegistry {
         else {
             return;
         };
-        operation.finish(&Err(anyhow::format_err!("{error:#}")));
+        operation.done.set(()).unwrap();
         queue.remove(index);
         if queue.is_empty() {
             state.operations.remove(&key.shared_world);
@@ -611,11 +600,10 @@ impl SharedAnalyzerRegistry {
             };
 
             if let Some(active_operation) = active_operation {
-                let _ = active_operation.wait();
+                active_operation.done.wait();
                 continue;
             }
             let load = load.expect("shared analyzer load was registered");
-            let listener = if leader { None } else { load.subscribe()? };
             if leader {
                 let guard = SharedAnalyzerWorkspaceLoadGuard {
                     registry: self,
@@ -654,10 +642,7 @@ impl SharedAnalyzerRegistry {
                 };
                 guard.complete(result);
             }
-            let result = match listener {
-                Some(listener) => load.wait_with_progress(listener, progress),
-                None => load.wait(),
-            };
+            let result = load.wait(progress);
             if leader || result.is_ok() {
                 return result;
             }
@@ -773,83 +758,40 @@ fn release_world_state(
 impl<T: Clone> SharedAnalyzerWorkspaceLoad<T> {
     pub(super) fn new() -> Self {
         Self {
-            result: Mutex::new(None),
-            listeners: Mutex::new(Vec::new()),
-            ready: Condvar::new(),
+            result: OnceLock::new(),
+            listeners: Mutex::default(),
+            done: Completion::default(),
         }
-    }
-
-    pub(super) fn subscribe(
-        &self,
-    ) -> anyhow::Result<Option<crossbeam_channel::Receiver<SharedAnalyzerWorkspaceLoadEvent>>> {
-        let slot = self.result.lock().map_err(|error| {
-            anyhow::format_err!("shared analyzer load mutex is poisoned: {error}")
-        })?;
-        if slot.is_some() {
-            return Ok(None);
-        }
-        let (sender, receiver) = crossbeam_channel::unbounded();
-        self.listeners
-            .lock()
-            .map_err(|error| {
-                anyhow::format_err!("shared analyzer load listener mutex is poisoned: {error}")
-            })?
-            .push(sender);
-        Ok(Some(receiver))
     }
 
     pub(super) fn report(&self, message: String) {
-        if let Ok(mut listeners) = self.listeners.lock() {
-            listeners.retain(|listener| {
-                listener
-                    .send(SharedAnalyzerWorkspaceLoadEvent::Progress(message.clone()))
-                    .is_ok()
-            });
-        }
+        self.listeners
+            .lock()
+            .unwrap()
+            .retain(|listener| listener.send(message.clone()).is_ok());
     }
 
     pub(super) fn finish(&self, result: anyhow::Result<T>) {
-        if let Ok(mut slot) = self.result.lock() {
-            *slot = Some(result.map_err(|error| format!("{error:#}")));
-            if let Ok(mut listeners) = self.listeners.lock() {
-                for listener in listeners.drain(..) {
-                    _ = listener.send(SharedAnalyzerWorkspaceLoadEvent::Finished);
-                }
-            }
-            self.ready.notify_all();
-        }
+        assert!(
+            self.result
+                .set(result.map_err(|error| format!("{error:#}")))
+                .is_ok()
+        );
+        self.listeners.lock().unwrap().clear();
+        self.done.set(()).unwrap();
     }
 
-    pub(super) fn wait(&self) -> anyhow::Result<T> {
-        let mut slot = self.result.lock().map_err(|error| {
-            anyhow::format_err!("shared analyzer load mutex is poisoned: {error}")
-        })?;
-
-        loop {
-            if let Some(result) = &*slot {
-                return result
-                    .as_ref()
-                    .cloned()
-                    .map_err(|error| anyhow::format_err!("{error}"));
-            }
-            slot = self.ready.wait(slot).map_err(|error| {
-                anyhow::format_err!("shared analyzer load mutex is poisoned: {error}")
-            })?;
-        }
-    }
-
-    pub(super) fn wait_with_progress(
-        &self,
-        receiver: crossbeam_channel::Receiver<SharedAnalyzerWorkspaceLoadEvent>,
-        progress: &(dyn Fn(String) + Sync),
-    ) -> anyhow::Result<T> {
-        while let Ok(event) = receiver.recv() {
-            match event {
-                SharedAnalyzerWorkspaceLoadEvent::Progress(message) => progress(message),
-                SharedAnalyzerWorkspaceLoadEvent::Finished => break,
+    pub(super) fn wait(&self, progress: &dyn Fn(String)) -> anyhow::Result<T> {
+        let mut listeners = self.listeners.lock().unwrap();
+        if self.result.get().is_none() {
+            let (sender, receiver) = crossbeam_channel::unbounded();
+            listeners.push(sender);
+            drop(listeners);
+            for message in receiver {
+                progress(message);
             }
         }
-        self.wait()
+        self.result.wait().clone().map_err(anyhow::Error::msg)
     }
 }
 
@@ -893,17 +835,9 @@ impl SharedAnalyzerRegistryState {
             let ready = match waiter.kind {
                 SharedAnalyzerOperationKind::Explicit => {
                     head.is_some_and(|h| Arc::ptr_eq(h, op))
-                        && op
-                            .pending_loads
-                            .iter()
-                            .all(|l| l.result.lock().unwrap().is_some())
-                        && op.pending_normal_operations.iter().all(|o| o.finished())
+                        && op.pending.iter().all(|done| done.get().is_some())
                 }
-                SharedAnalyzerOperationKind::Normal => head.is_none_or(|h| {
-                    h.pending_normal_operations
-                        .iter()
-                        .any(|o| Arc::ptr_eq(o, op))
-                }),
+                SharedAnalyzerOperationKind::Normal => head.is_none_or(|h| h.follows(op)),
             };
             if ready {
                 op.turn_ready.store(true, Ordering::SeqCst);
@@ -916,20 +850,10 @@ impl SharedAnalyzerRegistryState {
 }
 
 impl SharedAnalyzerReload {
-    pub(super) fn new(
-        pending_loads: Vec<Arc<SharedAnalyzerWorkspaceLoad>>,
-        pending_normal_operations: Vec<Arc<SharedAnalyzerReload>>,
-    ) -> Self {
-        Self {
-            pending_loads,
-            pending_normal_operations,
-            phase: Mutex::new(()),
-            keys: Mutex::new(Vec::new()),
-            generation: AtomicU64::new(0),
-            turn_ready: AtomicBool::new(false),
-            result: Mutex::new(None),
-            ready: Condvar::new(),
-        }
+    pub(super) fn follows(&self, other: &Self) -> bool {
+        self.pending
+            .iter()
+            .any(|done| Arc::ptr_eq(done, &other.done))
     }
 
     pub(super) fn generation(&self) -> u64 {
@@ -959,59 +883,16 @@ impl SharedAnalyzerReload {
     }
 
     pub(super) fn active_keys(&self) -> Option<Vec<ProcMacroSpawnKey>> {
-        if !self.turn_ready() {
-            return None;
-        }
-        let result = self
-            .result
-            .lock()
-            .expect("shared analyzer reload mutex poisoned");
-        if result.is_some() {
-            return None;
-        }
-        Some(
+        (self.turn_ready() && !self.finished()).then(|| {
             self.keys
                 .lock()
-                .expect("shared analyzer reload mutex poisoned")
-                .clone(),
-        )
+                .expect("shared operation keys mutex poisoned")
+                .clone()
+        })
     }
 
     pub(super) fn finished(&self) -> bool {
-        self.result
-            .lock()
-            .expect("shared analyzer reload mutex poisoned")
-            .is_some()
-    }
-
-    pub(super) fn finish(&self, result: &anyhow::Result<Vec<usize>>) {
-        if let Ok(mut slot) = self.result.lock() {
-            *slot = Some(
-                result
-                    .as_ref()
-                    .map(Vec::clone)
-                    .map_err(|error| format!("{error:#}")),
-            );
-            self.ready.notify_all();
-        }
-    }
-
-    pub(super) fn wait(&self) -> anyhow::Result<Vec<usize>> {
-        let mut slot = self.result.lock().map_err(|error| {
-            anyhow::format_err!("shared analyzer reload mutex is poisoned: {error}")
-        })?;
-
-        loop {
-            if let Some(result) = &*slot {
-                return result
-                    .as_ref()
-                    .cloned()
-                    .map_err(|error| anyhow::format_err!("{error}"));
-            }
-            slot = self.ready.wait(slot).map_err(|error| {
-                anyhow::format_err!("shared analyzer reload mutex is poisoned: {error}")
-            })?;
-        }
+        self.done.get().is_some()
     }
 }
 

@@ -116,13 +116,7 @@ impl BuildRequest {
             .cloned()
         {
             drop(active);
-            invocation
-                .load
-                .subscribe()
-                .and_then(|receiver| match receiver {
-                    Some(rx) => invocation.load.wait_with_progress(rx, progress),
-                    None => invocation.load.wait(),
-                })
+            invocation.load.wait(progress)
         } else {
             let invocation = Arc::new(Invocation {
                 inputs: inputs.to_vec(),
@@ -156,7 +150,7 @@ impl BuildRequest {
             match run {
                 Ok(output) => {
                     invocation.load.finish(Ok(output));
-                    invocation.load.wait()
+                    invocation.load.wait(progress)
                 }
                 Err(payload) => {
                     invocation

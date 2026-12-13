@@ -45,8 +45,7 @@ pub(crate) struct SnapshotReplay {
 impl Drop for GlobalState {
     fn drop(&mut self) {
         self.shared.retire();
-        self.shared
-            .cancel_operations("shared analyzer session exited");
+        self.shared.cancel_operations();
     }
 }
 

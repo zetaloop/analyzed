@@ -345,8 +345,7 @@ impl GlobalState {
             operation_scope_changed = !self.shared.operation_scope_matches(shared);
             if operation_scope_changed {
                 let rebuild_registered = self.shared.rebuild_registered();
-                self.shared
-                    .cancel_operations("shared analyzer backend key changed");
+                self.shared.cancel_operations();
                 if self.rebuilding_proc_macros.is_some()
                     || self.rebuild_proc_macros
                     || rebuild_registered
@@ -601,8 +600,7 @@ impl GlobalState {
             if self.shared.operation_scope_matches(shared) {
                 self.shared.transfer_operations(shared);
             } else {
-                self.shared
-                    .cancel_operations("shared analyzer backend key changed");
+                self.shared.cancel_operations();
             }
             if runtime_changed {
                 self.shared.retire();
