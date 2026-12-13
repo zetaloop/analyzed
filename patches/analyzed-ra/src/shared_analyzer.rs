@@ -1098,7 +1098,7 @@ impl SharedAnalyzerRuntime {
         })
     }
 
-    pub(crate) fn finish_normal_operation(&self, result: anyhow::Result<()>) -> bool {
+    pub(crate) fn finish_normal_operation(&self, notify: bool) -> bool {
         let lease = &self.session.registry_lease;
         let Some(registry) = lease.registry.upgrade() else {
             return false;
@@ -1109,7 +1109,6 @@ impl SharedAnalyzerRuntime {
         let Some(operation) = normal.take() else {
             return false;
         };
-        let notify = result.is_ok();
         let finished = registry.finish_normal_operation(&lease.key, &operation);
         if !finished && !operation.finished() {
             *normal = Some(operation);
@@ -1551,6 +1550,9 @@ impl SharedAnalyzerRuntime {
         operation: &SharedAnalyzerOperationToken,
     ) -> anyhow::Result<bool> {
         self.commit_operation(operation, || {
+            if response.is_empty() {
+                return Ok(true);
+            }
             let _write = self.session.access.write(&self.session.world, None);
             let mut world =
                 self.session.world.lock().map_err(|error| {
@@ -2282,6 +2284,12 @@ impl ProcMacroSource {
 #[derive(Default, Debug)]
 pub(crate) struct SharedProcMacroLoadResponse {
     workspaces: Vec<(WorkspaceId, Arc<ProcMacroSource>, Vec<ProcMacroLoad>)>,
+}
+
+impl SharedProcMacroLoadResponse {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.workspaces.is_empty()
+    }
 }
 
 pub(crate) struct SharedProcMacroLoadRequest {

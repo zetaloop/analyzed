@@ -191,8 +191,7 @@ impl GlobalState {
             crate::shared_analyzer::shared_analyzer_context_from_config(&self.config);
         let continuation = self.shared.reload_operation_token();
         if path.is_some() {
-            self.shared
-                .finish_normal_operation(Err(anyhow::anyhow!("workspace metadata changed")));
+            self.shared.finish_normal_operation(false);
         }
         let can_adopt = continuation.is_none() && !reload && reload_path.is_none();
         let adopted = can_adopt
@@ -437,9 +436,7 @@ impl GlobalState {
         if !build_data_response_current
             && build_data_operation_current
             && self.rebuilding_proc_macros.is_none()
-            && self.shared.finish_normal_operation(Err(anyhow::format_err!(
-                "shared build-data result became stale"
-            )))
+            && self.shared.finish_normal_operation(false)
         {
             self.build_data_operation = None;
             self.fetch_build_data_queue
@@ -479,9 +476,7 @@ impl GlobalState {
                         && self.build_data_operation.as_ref().is_some_and(|operation| {
                             self.shared.normal_operation_matches(operation)
                         })
-                        && self.shared.finish_normal_operation(Err(anyhow::format_err!(
-                            "shared build-data result became stale"
-                        )))
+                        && self.shared.finish_normal_operation(false)
                     {
                         self.build_data_operation = None;
                     }
@@ -498,7 +493,7 @@ impl GlobalState {
                         .build_data_operation
                         .as_ref()
                         .is_some_and(|operation| self.shared.normal_operation_matches(operation))
-                        && self.shared.finish_normal_operation(Err(error))
+                        && self.shared.finish_normal_operation(false)
                     {
                         self.build_data_operation = None;
                     }
@@ -579,7 +574,7 @@ impl GlobalState {
                 .build_data_operation
                 .as_ref()
                 .is_some_and(|operation| self.shared.normal_operation_matches(operation))
-            && self.shared.finish_normal_operation(Ok(()))
+            && self.shared.finish_normal_operation(true)
         {
             self.build_data_operation = None;
         }
@@ -703,6 +698,7 @@ impl GlobalState {
             .proc_macro_operation
             .as_ref()
             .is_some_and(|operation| self.shared.operation_token_matches(operation));
+        let updated = !response.is_empty();
         let mut retry = !response_current;
         if response_current {
             match self.shared.commit_proc_macro_load(
@@ -736,9 +732,7 @@ impl GlobalState {
                         .proc_macro_operation
                         .as_ref()
                         .is_some_and(|operation| self.shared.normal_operation_matches(operation))
-                        && self
-                            .shared
-                            .finish_normal_operation(Err(anyhow::format_err!("{message}")))
+                        && self.shared.finish_normal_operation(false)
                     {
                         self.clear_stage_operations();
                     }
@@ -760,9 +754,7 @@ impl GlobalState {
                 if !self.reload_pending
                     && !self.proc_macro_clients_failed
                     && normal_operation_current
-                    && self.shared.finish_normal_operation(Err(anyhow::format_err!(
-                        "shared proc-macro result became stale"
-                    )))
+                    && self.shared.finish_normal_operation(false)
                 {
                     self.clear_stage_operations();
                 }
@@ -782,7 +774,7 @@ impl GlobalState {
                 && !self.proc_macro_clients_failed
                 && !self.shared.proc_macros_pending()
                 && normal_operation_current
-                && self.shared.finish_normal_operation(Ok(()))
+                && self.shared.finish_normal_operation(false)
             {
                 self.clear_stage_operations();
             }
@@ -790,7 +782,7 @@ impl GlobalState {
             && !self.proc_macro_clients_failed
             && !self.shared.proc_macros_pending()
             && normal_operation_current
-            && self.shared.finish_normal_operation(Ok(()))
+            && self.shared.finish_normal_operation(updated)
         {
             self.clear_stage_operations();
         }

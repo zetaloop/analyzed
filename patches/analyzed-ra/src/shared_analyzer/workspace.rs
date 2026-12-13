@@ -215,9 +215,6 @@ impl SharedWorld {
         }) {
             return Ok(false);
         }
-        if response.workspaces.is_empty() {
-            return Ok(true);
-        }
         for (index, _, proc_macros) in response.workspaces {
             let Some(workspace) = self.loaded_workspaces.get_mut(&index) else {
                 continue;
