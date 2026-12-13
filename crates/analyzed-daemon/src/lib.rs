@@ -114,7 +114,11 @@ pub fn connect_lsp_session(
 ) -> anyhow::Result<(BufReader<ReadHalf>, WriteHalf)> {
     let (reader, mut writer) = activate(log_file)?.split();
     let mut reader = BufReader::new(reader);
-    write_json_line(&mut writer, &DaemonRequest::lsp())?;
+    let user_config_dir = ra_ap_rust_analyzer::config::Config::user_config_dir_path();
+    write_json_line(
+        &mut writer,
+        &DaemonRequest::lsp(user_config_dir.map(|path| path.to_string()))?,
+    )?;
     match read_json_line(&mut reader)? {
         DaemonResponse::Lsp(session) if session.accepted => Ok((reader, writer)),
         response => anyhow::bail!("unexpected daemon response: {response:?}"),
@@ -250,7 +254,11 @@ fn handle_client(stream: &Stream, state: &ServiceState, id: usize) -> analyzed_i
                 )),
             )?;
         }
-        DaemonRequest::Lsp { environment } => {
+        DaemonRequest::Lsp {
+            environment,
+            current_dir,
+            user_config_dir,
+        } => {
             write_json_line(
                 &mut &*stream,
                 &DaemonResponse::Lsp(LspSession {
@@ -259,7 +267,13 @@ fn handle_client(stream: &Stream, state: &ServiceState, id: usize) -> analyzed_i
                 }),
             )?;
             state.client_sessions.fetch_add(1, Ordering::SeqCst);
-            let result = handle_lsp_session(reader, stream, environment);
+            let result = handle_lsp_session(
+                reader,
+                stream,
+                environment,
+                current_dir.into(),
+                user_config_dir,
+            );
             state.client_sessions.fetch_sub(1, Ordering::SeqCst);
             result.map_err(|error| IpcError::Protocol(format!("lsp session failed: {error}")))?;
             (&*stream).write_all(&[LSP_SESSION_FINISHED])?;
@@ -279,6 +293,8 @@ fn handle_lsp_session(
     mut reader: impl BufRead + Send,
     stream: &Stream,
     environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    current_dir: PathBuf,
+    user_config_dir: Option<String>,
 ) -> anyhow::Result<()> {
     let initialize = Message::read(&mut reader)?.ok_or_else(|| {
         anyhow::anyhow!("lsp client disconnected before sending initialize request")
@@ -314,6 +330,8 @@ fn handle_lsp_session(
                 receiver: reader_receiver,
             },
             environment,
+            current_dir,
+            user_config_dir,
         );
         if result.is_err() {
             let _ = stream.shutdown();

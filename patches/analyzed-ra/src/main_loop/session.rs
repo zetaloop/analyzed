@@ -173,7 +173,7 @@ impl crate::global_state::GlobalState {
                 modified.insert(normalize_vfs_path(path), Some(text.to_owned()));
             }
         }
-        if let Some(path) = Self::user_config_path() {
+        if let Some(path) = self.user_config_path() {
             let logical = normalize_vfs_path(&VfsPath::from(path.clone()));
             let text = modified
                 .get(&logical)

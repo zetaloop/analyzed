@@ -28,6 +28,8 @@ pub enum DaemonRequest {
     Hello,
     Lsp {
         environment: Vec<(OsString, OsString)>,
+        current_dir: OsString,
+        user_config_dir: Option<String>,
     },
     Stop,
 }
@@ -41,10 +43,12 @@ impl DaemonRequest {
         Self::Stop
     }
 
-    pub fn lsp() -> Self {
-        Self::Lsp {
+    pub fn lsp(user_config_dir: Option<String>) -> std::io::Result<Self> {
+        Ok(Self::Lsp {
             environment: env::vars_os().collect(),
-        }
+            current_dir: env::current_dir()?.into_os_string(),
+            user_config_dir,
+        })
     }
 }
 

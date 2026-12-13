@@ -274,6 +274,12 @@ fn patch_root_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 fn patch_config_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     source
         .select(item("Config"))?
+        .add_field("pub(crate) user_config_dir: Option<AbsPathBuf>")?;
+    source
+        .select(item("Config::new").record("Config"))?
+        .add_field("user_config_dir: Self::user_config_dir_path()")?;
+    source
+        .select(item("Config"))?
         .add_field("pub(crate) environment: project_model::Environment")?;
     source
         .select(item("Config::new").record("Config"))?
@@ -324,9 +330,12 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
         .closure()
         .body();
     source.select(user)?.extract(
-        "pub(crate) fn user_config_path() -> Option<AbsPathBuf>",
+        "pub(crate) fn user_config_path(&self) -> Option<AbsPathBuf>",
         &[],
     )?;
+    source
+        .select(item("GlobalState::user_config_path").call("Config::user_config_dir_path"))?
+        .set_value("self.config.user_config_dir.clone()")?;
     source
         .select(process.clone().binding("workspace_ratoml_paths").value())?
         .extract(
@@ -845,17 +854,31 @@ fn patch_session_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
             "pub(crate) fn discover_workspaces(config: &mut Config)",
             &["&mut config"],
         )?;
-    source.select(item("run_session").call("Config::new"))?.wrap("{ let mut config = _; if let IoThreads::External(env) = &io_threads { config.environment = env.clone(); } config }")?;
+    source.select(item("run_session").call("env::current_dir"))?.wrap(
+        "if let IoThreads::External { current_dir, .. } = &io_threads { Ok(current_dir.clone()) } else { _ }"
+    )?;
+    source
+        .select(item("run_session").call("Config::new"))?
+        .wrap(
+            "{
+            let mut config = _;
+            if let IoThreads::External { environment, user_config_dir, .. } = &io_threads {
+                config.environment = environment.clone();
+                config.user_config_dir = user_config_dir.clone();
+            }
+            config
+        }",
+        )?;
     source
         .select(item("IoThreads"))?
-        .add_variant("External(project_model::Environment)")?;
+        .add_variant("External { environment: project_model::Environment, current_dir: PathBuf, user_config_dir: Option<AbsPathBuf> }")?;
     source
         .select(
             item("IoThreads::join")
                 .match_expr()
                 .has(arm("IoThreads::Stdio")),
         )?
-        .add_arm("IoThreads::External(_) => Ok(())")?;
+        .add_arm("IoThreads::External { .. } => Ok(())")?;
     Ok(())
 }
 
@@ -891,6 +914,16 @@ fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         .select(build.call("ProjectWorkspace::run_all_build_scripts"))?
         .forward("crate::shared_analyzer::BuildRequest::run", &["&build"])?;
     let switch = item("GlobalState::switch_workspaces");
+    for call in ["iter::once", "ProjectFolders::new"] {
+        source
+            .select(
+                switch
+                    .clone()
+                    .call(call)
+                    .call("Config::user_config_dir_path"),
+            )?
+            .set_value("self.config.user_config_dir")?;
+    }
     source
         .select(switch.clone().binding("watch").value())?
         .set_value("project_folders.watch")?;

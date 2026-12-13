@@ -62,10 +62,16 @@ pub static RUST_ANALYZER_VERSION: LazyLock<String> =
 pub fn run_shared_rust_analyzer_lsp_session(
     connection: lsp_server::Connection,
     environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    current_dir: PathBuf,
+    user_config_dir: Option<String>,
 ) -> anyhow::Result<()> {
     crate::session::run_session(
         connection,
-        crate::session::IoThreads::External(project_model::Environment::new(environment)),
+        crate::session::IoThreads::External {
+            environment: project_model::Environment::new(environment),
+            current_dir,
+            user_config_dir: user_config_dir.map(|path| AbsPathBuf::assert_utf8(path.into())),
+        },
         None,
     )
 }
