@@ -16,7 +16,7 @@ struct Cli {
 enum Command {
     /// Build and package the release artifact for one target into dist/
     Dist {
-        /// Checkout of the PGO training crate, required for targets that build with PGO
+        /// Train with profile-guided optimization on this Cargo project
         #[arg(long, value_name = "DIR")]
         training_dir: Option<PathBuf>,
     },

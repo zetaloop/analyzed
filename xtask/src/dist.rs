@@ -8,7 +8,7 @@ use std::{
 use anyhow::Context;
 use flate2::{Compression, write::GzEncoder};
 use time::{OffsetDateTime, PrimitiveDateTime};
-use xshell::{Cmd, Shell, cmd};
+use xshell::{Shell, cmd};
 use zip::{DateTime, ZipWriter, write::SimpleFileOptions};
 
 // The release facts below follow the upstream release configuration.
@@ -100,7 +100,6 @@ const TARGETS: &[TargetSpec] = &[
 pub(crate) fn run(sh: &Shell, training_dir: Option<PathBuf>) -> anyhow::Result<()> {
     let target = Target::detect(sh)?;
     let dist = project_root().join("dist");
-    sh.remove_path(&dist)?;
     sh.create_dir(&dist)?;
 
     let _lto = sh.push_env("CARGO_PROFILE_RELEASE_LTO", "thin");
@@ -131,7 +130,8 @@ pub(crate) fn matrix() {
 }
 
 fn build(sh: &Shell, target: &Target, training_dir: Option<PathBuf>) -> anyhow::Result<()> {
-    let cargo_target = &target.cargo_target;
+    let cargo_target = target.spec.triple;
+    let target_dir = &target.target_dir;
     let features: Vec<&str> = target
         .spec
         .features
@@ -141,68 +141,36 @@ fn build(sh: &Shell, target: &Target, training_dir: Option<PathBuf>) -> anyhow::
     let features = features.as_slice();
     let rustflags = target.spec.rustflags.join(" ");
 
-    if !target.spec.pgo {
-        with_rustflags(
-            cmd!(
-                sh,
-                "cargo build --config patches/local.toml -p analyzed --target {cargo_target} {features...} --release"
-            ),
-            &rustflags,
-        )
-        .run()
-        .context("cannot build analyzed")?;
+    let cargo = |args: &[&str]| {
+        let command = cmd!(
+            sh,
+            "cargo {args...} --config patches/local.toml -p analyzed --target {cargo_target} --target-dir {target_dir} {features...}"
+        );
+        if rustflags.is_empty() {
+            command
+        } else {
+            command.env("RUSTFLAGS", &rustflags)
+        }
+    };
+    let Some(training_dir) = training_dir else {
+        cargo(&["build", "--release"]).run()?;
         return Ok(());
-    }
-
-    let training_dir = training_dir.context(
-        "this target builds with PGO; pass --training-dir with a checkout of the pinned training crate",
-    )?;
+    };
     anyhow::ensure!(
-        training_dir.is_dir(),
-        "training directory {} does not exist",
+        training_dir.join("Cargo.toml").is_file(),
+        "missing training manifest in {}",
         training_dir.display()
     );
-    cmd!(sh, "cargo pgo --version").quiet().ignore_stdout().run().context(
-        "cargo-pgo is required for PGO builds; install it with `cargo install --locked cargo-pgo`",
-    )?;
 
-    let target_dir = &target.target_dir;
-    with_rustflags(
-        cmd!(
-            sh,
-            "cargo pgo build -- --config patches/local.toml -p analyzed --target {cargo_target} --target-dir {target_dir} {features...}"
-        ),
-        &rustflags,
-    )
-    .run()
-    .context("cannot build analyzed with PGO instrumentation")?;
-
+    cargo(&["pgo", "build", "--"]).run()?;
     let server_path = &target.server_path;
     cmd!(
         sh,
         "{server_path} analysis-stats -q --run-all-ide-things {training_dir}"
     )
-    .run()
-    .context("cannot gather PGO profiles")?;
-
-    with_rustflags(
-        cmd!(
-            sh,
-            "cargo pgo optimize build -- --config patches/local.toml -p analyzed --target {cargo_target} --target-dir {target_dir} {features...}"
-        ),
-        &rustflags,
-    )
-    .run()
-    .context("cannot build analyzed with PGO optimization")?;
+    .run()?;
+    cargo(&["pgo", "optimize", "--"]).run()?;
     Ok(())
-}
-
-fn with_rustflags<'a>(cmd: Cmd<'a>, rustflags: &str) -> Cmd<'a> {
-    if rustflags.is_empty() {
-        cmd
-    } else {
-        cmd.env("RUSTFLAGS", rustflags)
-    }
 }
 
 fn package(target: &Target, dist: &Path, version: &str) -> anyhow::Result<()> {
@@ -255,7 +223,6 @@ fn zip(server_path: &Path, symbols_path: &Path, dest_path: &Path) -> anyhow::Res
 
 struct Target {
     spec: &'static TargetSpec,
-    cargo_target: String,
     target_dir: PathBuf,
     server_path: PathBuf,
     symbols_path: Option<PathBuf>,
@@ -273,7 +240,6 @@ impl Target {
             .iter()
             .find(|spec| spec.triple == triple)
             .with_context(|| format!("{triple} is not a release target"))?;
-        let cargo_target = spec.triple.to_owned();
         let target_dir = project_root().join("target");
         let out_dir = target_dir.join(spec.triple).join("release");
         let (server_path, symbols_path) = if spec.triple.contains("-windows-") {
@@ -286,7 +252,6 @@ impl Target {
         };
         Ok(Target {
             spec,
-            cargo_target,
             target_dir,
             server_path,
             symbols_path,
