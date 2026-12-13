@@ -400,10 +400,6 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
         ),
         ("proc_macro_rebuild_id: u64", "proc_macro_rebuild_id: 0"),
         (
-            "rebuild_response_current: Option<u64>",
-            "rebuild_response_current: None",
-        ),
-        (
             "build_data_response_current: bool",
             "build_data_response_current: false",
         ),

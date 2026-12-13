@@ -358,7 +358,6 @@ impl GlobalState {
                 self.build_data_rebuild_id = None;
                 self.build_data_operation = None;
                 self.proc_macro_operation = None;
-                self.rebuild_response_current = None;
                 self.reload_pending = false;
             } else {
                 self.shared.transfer_operations(shared);
@@ -400,13 +399,6 @@ impl GlobalState {
                 .fetch_build_data_queue
                 .last_op_result()
                 .is_some_and(|response| Arc::ptr_eq(&response.workspaces, &self.workspaces));
-        self.rebuild_response_current = self.rebuilding_proc_macros.filter(|id| {
-            self.fetch_build_data_queue
-                .last_op_result()
-                .is_some_and(|response| {
-                    response.rebuild_id == Some(*id) && self.build_data_response_current
-                })
-        });
         let stale_build_data = self.fetch_build_data_queue.last_op_result().is_some()
             && !self.build_data_response_current
             && !self.build_data_adoption;
@@ -431,7 +423,6 @@ impl GlobalState {
             if self.shared.finish_reload(Err(anyhow::format_err!(error))) {
                 self.finish_shared_operation(true);
             }
-            self.rebuild_response_current = None;
             self.build_data_response_current = false;
             self.build_data_adoption = false;
             return result;
@@ -455,7 +446,6 @@ impl GlobalState {
             self.fetch_build_data_queue
                 .request_op("shared build-data result became stale".to_owned(), ());
         }
-        self.rebuild_response_current = None;
         self.build_data_response_current = false;
         self.build_data_adoption = false;
         self.advance_reload();
@@ -534,15 +524,15 @@ impl GlobalState {
 
         if let Some(rebuild_id) = self.rebuilding_proc_macros
             && let Some(FetchBuildDataResponse {
-                rebuild_id: Some(response_id),
+                rebuild_id: response_id,
                 workspaces,
                 build_scripts,
                 ..
-            }) = self.fetch_build_data_queue.last_op_result()
-            && *response_id == rebuild_id
+            }) = &mut self.fetch_build_data_queue.last_op_result
+            && *response_id == Some(rebuild_id)
         {
-            let current = same_workspaces && self.rebuild_response_current == Some(rebuild_id);
-            let result = if current {
+            *response_id = None;
+            let result = if same_workspaces && self.build_data_response_current {
                 self.shared.update_rebuild_build_data(
                     workspaces,
                     build_scripts,
