@@ -27,7 +27,7 @@ impl SharedAnalyzerRuntimeWeak {
         if saved && let Some(session) = self.session.upgrade() {
             let world = session.world.lock().unwrap();
             let inputs: Vec<_> = world
-                .loaded_workspaces_in(&session.workspace_indexes)
+                .loaded_workspaces_in(&session.workspace_ids)
                 .filter(|ws| once || ws.workspace.workspace_root() == root)
                 .map(|ws| ws.build_inputs.clone())
                 .collect();
@@ -51,7 +51,7 @@ impl SharedAnalyzerRuntime {
             .map(|workspace| {
                 if !explicit
                     && let Some(loaded) = world
-                        .loaded_workspaces_in(self.workspace_indexes())
+                        .loaded_workspaces_in(self.workspace_ids())
                         .find(|ws| ws.workspace.eq_ignore_build_data(workspace))
                 {
                     return loaded.build_inputs.clone();

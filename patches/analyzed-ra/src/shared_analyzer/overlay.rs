@@ -11,7 +11,7 @@ fn write_overlay_text(db: &mut dyn SourceDatabase, file: FileId, root: SourceRoo
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct ActiveSessionOverlay {
-    pub(super) workspaces: Vec<usize>,
+    pub(super) workspaces: Vec<WorkspaceId>,
     pub(super) open_files: BTreeSet<String>,
     pub(super) files_by_path: BTreeMap<String, ActiveOverlayFile>,
     pub(super) layer: FileLayer,
@@ -78,16 +78,16 @@ impl SharedAnalyzerRuntime {
             let overlay_needed = files.iter().any(|(path, text, line_endings)| {
                 let source_path = normalize_vfs_path(path);
                 let Some(base_file) = world
-                    .base_file(self.workspace_indexes(), &source_path)
-                    .filter(|&file_id| world.base_file_exists(self.workspace_indexes(), file_id))
+                    .base_file(self.workspace_ids(), &source_path)
+                    .filter(|&file_id| world.base_file_exists(self.workspace_ids(), file_id))
                 else {
                     return world
-                        .source_root_for_path(self.workspace_indexes(), &source_path)
+                        .source_root_for_path(self.workspace_ids(), &source_path)
                         .is_some();
                 };
                 let db = world.host.raw_database();
                 db.file_text(base_file).text(db).as_ref() != text.as_str()
-                    || world.base_line_endings(self.workspace_indexes(), base_file)
+                    || world.base_line_endings(self.workspace_ids(), base_file)
                         != Some(*line_endings)
             });
             if !overlay_needed {
@@ -101,19 +101,15 @@ impl SharedAnalyzerRuntime {
                 }
                 PreparedSessionOverlay::Rebuild(BTreeMap::new())
             } else if !force_rebuild
-                && world.can_update_session_overlay(
-                    self.session_id(),
-                    self.workspace_indexes(),
-                    &files,
-                )
+                && world.can_update_session_overlay(self.session_id(), self.workspace_ids(), &files)
             {
                 PreparedSessionOverlay::Update(files)
             } else {
-                let files = world.prepare_session_overlay_files(self.workspace_indexes(), files)?;
+                let files = world.prepare_session_overlay_files(self.workspace_ids(), files)?;
                 if !force_rebuild
                     && !world.session_overlay_changed(
                         self.session_id(),
-                        self.workspace_indexes(),
+                        self.workspace_ids(),
                         &files,
                     )
                 {
@@ -135,7 +131,7 @@ impl SharedAnalyzerRuntime {
             }
             PreparedSessionOverlay::Rebuild(files) => world.sync_session_overlay(
                 self.session_id(),
-                self.workspace_indexes(),
+                self.workspace_ids(),
                 files,
                 force_rebuild,
             )?,
@@ -161,7 +157,7 @@ impl SharedWorld {
     fn can_update_session_overlay(
         &self,
         session_id: u64,
-        workspaces: &[usize],
+        workspaces: &[WorkspaceId],
         files: &[(VfsPath, String, LineEndings)],
     ) -> bool {
         let Some(overlay) = self.session_overlays.get(&session_id) else {
@@ -234,7 +230,7 @@ impl SharedWorld {
     fn session_overlay_changed(
         &self,
         session_id: u64,
-        workspaces: &[usize],
+        workspaces: &[WorkspaceId],
         files: &BTreeMap<String, PreparedOverlayFile>,
     ) -> bool {
         let db = self.host.raw_database();
@@ -275,7 +271,7 @@ impl SharedWorld {
     fn sync_session_overlay(
         &mut self,
         session_id: u64,
-        workspaces: &[usize],
+        workspaces: &[WorkspaceId],
         files: BTreeMap<String, PreparedOverlayFile>,
         force_rebuild: bool,
     ) -> anyhow::Result<SharedOverlaySync> {
@@ -355,7 +351,7 @@ impl SharedWorld {
 
     fn prepare_session_overlay_files(
         &self,
-        workspaces: &[usize],
+        workspaces: &[WorkspaceId],
         files: Vec<(VfsPath, String, LineEndings)>,
     ) -> anyhow::Result<BTreeMap<String, PreparedOverlayFile>> {
         let open_files = files

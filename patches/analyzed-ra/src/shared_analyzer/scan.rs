@@ -47,7 +47,7 @@ impl ScanScope {
 #[derive(Default)]
 struct Observations {
     confirmed: BTreeSet<VfsPath>,
-    committed: Vec<(usize, Arc<ScanScope>)>,
+    committed: Vec<(WorkspaceId, Arc<ScanScope>)>,
 }
 
 #[derive(Default)]
@@ -101,7 +101,7 @@ impl<'a> Scan<'a> {
         mut loads: Vec<PreparedWorkspaceLoad>,
         config: &SharedAnalyzerConfig,
         reload: Option<&[ProcMacroSpawnKey]>,
-    ) -> anyhow::Result<Vec<usize>> {
+    ) -> anyhow::Result<()> {
         let (commits, files, access) = {
             let world = lock_world(self.world)?;
             (
@@ -121,12 +121,12 @@ impl<'a> Scan<'a> {
             let mut paths = BTreeSet::new();
             for (i, load) in loads.iter().enumerate() {
                 for (index, scope) in &observed.committed {
-                    load.conflicts(
-                        &world.loaded_workspaces[*index],
-                        scope,
-                        &mut paths,
-                        |id, text| db.file_text(id).text(db).as_ref() == text,
-                    );
+                    let Some(other) = world.loaded_workspaces.get(index) else {
+                        continue;
+                    };
+                    load.conflicts(other, scope, &mut paths, |id, text| {
+                        db.file_text(id).text(db).as_ref() == text
+                    });
                 }
                 for prev in &loads[..i] {
                     load.conflicts(&prev.workspace, &prev.scope, &mut paths, |id, text| {
@@ -156,12 +156,12 @@ impl<'a> Scan<'a> {
             committed,
         } = world.scans.active.remove(&self.id).unwrap();
         reread.retain(|p, _| !confirmed.contains(p));
-        let mut rebuild = BTreeSet::new();
+        let mut rebuild = rustc_hash::FxHashSet::default();
         if !reread.is_empty() {
             for (path, file) in &reread {
                 let key = path.to_string();
                 for index in world.base_file_workspaces(&[], &file.path, path, &key) {
-                    let files = &world.loaded_workspaces[index]._vfs;
+                    let files = &world.loaded_workspaces[&index]._vfs;
                     if files.file_id(&key).is_some_and(|id| files.exists(id)) != file.exists {
                         rebuild.insert(index);
                     }
@@ -181,6 +181,9 @@ impl<'a> Scan<'a> {
             }
         }
         for (index, scope) in committed {
+            if !world.loaded_workspaces.contains_key(&index) {
+                continue;
+            }
             for (path, file) in &reread {
                 if scope
                     .roots
@@ -189,14 +192,14 @@ impl<'a> Scan<'a> {
                 {
                     let key = path.to_string();
                     let id = world.base_file_ids.resolve(key.clone());
-                    world.loaded_workspaces[index].set_disk_file(id, &key, file);
-                    rebuild.insert(index);
+                    world.loaded_workspaces[&index].set_disk_file(id, &key, file);
+                    rebuild.insert(index.clone());
                 }
             }
         }
         let mut pending = Vec::new();
         for index in rebuild {
-            let ws = &mut world.loaded_workspaces[index];
+            let ws = &mut world.loaded_workspaces[&index];
             let ready = ws.input.proc_macros_loaded;
             ws.rebuild_scanned_graph(config);
             if ready && !ws.input.proc_macros_loaded {
@@ -207,18 +210,17 @@ impl<'a> Scan<'a> {
             .iter_mut()
             .map(|load| {
                 load.reconcile(&world.base_file_ids, &reread, config);
-                load.scope.clone()
+                (load.id.clone(), load.scope.clone())
             })
             .collect();
-        let indexes = world.commit_workspace_batch(loads, reload, config)?;
+        world.commit_workspace_batch(loads, reload, config)?;
         if !pending.is_empty() {
             world.notify_workspace_updates(0, &pending);
         }
         for scan in world.scans.active.values_mut() {
-            scan.committed
-                .extend(indexes.iter().copied().zip(scopes.iter().cloned()));
+            scan.committed.extend(scopes.iter().cloned());
         }
-        Ok(indexes)
+        Ok(())
     }
 }
 
@@ -234,7 +236,7 @@ impl SharedWorld {
     fn disk_file(&self, path: &VfsPath) -> SharedBaseFileChange {
         let key = path.to_string();
         let db = self.host.raw_database();
-        for ws in &self.loaded_workspaces {
+        for ws in self.loaded_workspaces.values() {
             if let Some(id) = ws._vfs.file_id(&key)
                 && ws._vfs.exists(id)
             {

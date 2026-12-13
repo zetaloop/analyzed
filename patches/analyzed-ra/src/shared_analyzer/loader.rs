@@ -103,7 +103,7 @@ impl Disk {
     fn apply(
         world: &Mutex<SharedWorld>,
         subscriptions: &Mutex<Subscriptions>,
-        workspaces: &[usize],
+        workspaces: &[WorkspaceId],
         owner: Option<u64>,
         files: Vec<SharedBaseFileChange>,
     ) -> anyhow::Result<()> {
@@ -154,7 +154,7 @@ impl Disk {
                 }
                 w.external_files.remove(&logical);
                 let db = w.host.raw_database();
-                let existing = indexes.iter().find_map(|&i| {
+                let existing = indexes.iter().find_map(|i| {
                     let v = &w.loaded_workspaces[i]._vfs;
                     v.file_id(&key).filter(|&id| v.exists(id))
                 });
@@ -163,7 +163,7 @@ impl Disk {
                     (None, true) => ChangeKind::Create,
                     (Some(_), true) => ChangeKind::Modify,
                 };
-                let differs = indexes.iter().any(|&i| {
+                let differs = indexes.iter().any(|i| {
                     let ws = &w.loaded_workspaces[i];
                     let id = ws._vfs.file_id(&key);
                     id.is_some_and(|id| ws._vfs.exists(id)) != file.exists
@@ -254,7 +254,7 @@ impl SharedAnalyzerRuntime {
         Disk::apply(
             &self.session.world,
             &self.watcher().subscriptions,
-            self.workspace_indexes(),
+            self.workspace_ids(),
             Some(self.session_id()),
             files,
         )
@@ -308,12 +308,12 @@ impl SessionLoader {
     ) {
         let world = shared.session.world.lock().unwrap();
         let immutable = world
-            .loaded_workspaces_in(shared.workspace_indexes())
+            .loaded_workspaces_in(shared.workspace_ids())
             .flat_map(|ws| ws.immutable.iter().cloned())
             .collect();
         let mut seen = rustc_hash::FxHashSet::default();
         let existing = world
-            .loaded_workspaces_in(shared.workspace_indexes())
+            .loaded_workspaces_in(shared.workspace_ids())
             .flat_map(|ws| ws._vfs.files_by_id.iter())
             .filter(|(id, f)| f.exists && seen.insert(**id))
             .filter_map(|(_, f)| f.path.as_path().map(ToOwned::to_owned))

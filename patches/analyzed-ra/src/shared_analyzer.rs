@@ -578,11 +578,35 @@ pub struct WorkspaceSummary {
     pub proc_macro_server: bool,
 }
 
-type SharedWorkspaceResult = Result<usize, String>;
+type Workspace = SharedAnalyzerWorkspaceLoad<()>;
+type SharedWorkspaceResult = Result<Arc<Workspace>, String>;
+type Workspaces = indexmap::IndexMap<WorkspaceId, LoadedWorkspace, rustc_hash::FxBuildHasher>;
+
+// A weak reference identifies one load even if the same manifest is reopened.
+#[derive(Clone, Debug)]
+pub(crate) struct WorkspaceId(Weak<Workspace>);
+
+impl WorkspaceId {
+    fn new(workspace: &Arc<Workspace>) -> Self {
+        Self(Arc::downgrade(workspace))
+    }
+}
+
+impl PartialEq for WorkspaceId {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+impl Eq for WorkspaceId {}
+impl Hash for WorkspaceId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_ptr().hash(state);
+    }
+}
 
 pub(crate) struct SharedAnalyzerSession {
     runtime: SharedAnalyzerRuntime,
-    workspaces: Vec<SharedWorkspaceResult>,
+    workspaces: Vec<Result<WorkspaceId, String>>,
 }
 
 impl SharedAnalyzerSession {
@@ -600,7 +624,10 @@ impl SharedAnalyzerSession {
 
         Self {
             runtime,
-            workspaces,
+            workspaces: workspaces
+                .into_iter()
+                .map(|result| result.map(|ws| WorkspaceId::new(&ws)))
+                .collect(),
         }
     }
 
@@ -615,14 +642,14 @@ impl SharedAnalyzerSession {
             .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?;
         let build_data_loaded = self.workspaces.iter().all(|workspace| {
             workspace.as_ref().map_or(true, |index| {
-                world.loaded_workspaces[*index].input.build_data_loaded
+                world.loaded_workspaces[index].input.build_data_loaded
             })
         });
         let workspaces = self
             .workspaces
             .iter()
             .map(|workspace| match workspace.as_ref() {
-                Ok(index) => Ok(world.loaded_workspaces[*index].workspace.clone()),
+                Ok(index) => Ok(world.loaded_workspaces[index].workspace.clone()),
                 Err(error) => Err(anyhow::format_err!("{error}")),
             })
             .collect();
@@ -657,7 +684,7 @@ struct SharedAnalyzerRuntimeSession {
     config_generation_seen: AtomicU64,
     workspace_updates: crossbeam_channel::Receiver<()>,
     workspace_update_pending: Arc<AtomicBool>,
-    workspace_indexes: Vec<usize>,
+    workspace_ids: Vec<WorkspaceId>,
     excluded_paths: Vec<String>,
     file_mappings: Mutex<SharedFileMappings>,
     registry_lease: SharedAnalyzerRegistryLease,
@@ -752,8 +779,8 @@ impl SharedAnalyzerRuntimeSession {
                     }
                 }
             }
-            world.active_sessions -= 1;
-            if world.active_sessions == 0 {
+            world.workspace_updates.remove(&self.id);
+            if world.workspace_updates.is_empty() {
                 world.host.trigger_cancellation();
             }
         }
@@ -789,16 +816,17 @@ impl Drop for SharedAnalyzerRuntimeSession {
                 .session_overlays
                 .get(&self.id)
                 .is_some_and(|o| !o.files_by_path.is_empty())
+                || self.workspace_ids.iter().any(|id| id.0.strong_count() == 0)
             {
                 return false;
             }
-            world.unregister_session(self.id);
+            world.session_overlays.remove(&self.id);
             true
         });
         if !removed {
             let _write = self.access.write(&self.world, Some(self.id));
             if let Ok(mut world) = self.world.lock()
-                && world.unregister_session(self.id)
+                && world.unregister_session(self.id, &self.workspace_ids)
             {
                 ide_db::gc::changed();
             }
@@ -836,7 +864,7 @@ impl SharedAnalyzerRuntime {
             .lock()
             .expect("shared world mutex poisoned");
         let roots = self.crate_view(&world);
-        world.priming_scope(self.session_id(), self.workspace_indexes(), &roots, state)
+        world.priming_scope(self.session_id(), self.workspace_ids(), &roots, state)
     }
 
     fn new(
@@ -849,7 +877,7 @@ impl SharedAnalyzerRuntime {
     ) -> Self {
         let activity = ide_db::gc::Session::enter();
         let view_generation = Arc::new(AtomicU64::default());
-        let workspace_indexes = view.workspace_indexes().collect::<Vec<_>>();
+        let workspace_ids = view.workspaces.clone();
         let excluded_paths = view.excluded_paths().to_vec();
         let (id, access, workspace_updates, workspace_update_pending) = world
             .lock()
@@ -869,7 +897,7 @@ impl SharedAnalyzerRuntime {
             config_generation_seen: AtomicU64::new(u64::MAX),
             workspace_updates,
             workspace_update_pending,
-            workspace_indexes,
+            workspace_ids,
             excluded_paths,
             file_mappings: Mutex::new(SharedFileMappings::default()),
             registry_lease: SharedAnalyzerRegistryLease { registry, key },
@@ -1422,7 +1450,7 @@ impl SharedAnalyzerRuntime {
 
     fn notify_workspace_updates(&self) {
         if let Ok(world) = self.session.world.lock() {
-            world.notify_workspace_updates(self.session_id(), &self.session.workspace_indexes);
+            world.notify_workspace_updates(self.session_id(), &self.session.workspace_ids);
         }
     }
 
@@ -1438,7 +1466,7 @@ impl SharedAnalyzerRuntime {
             .lock()
             .expect("shared world mutex poisoned");
         let clients = world
-            .loaded_workspaces_in(self.workspace_indexes())
+            .loaded_workspaces_in(self.workspace_ids())
             .filter_map(|ws| ws.proc_macro_client.as_ref()?.as_ref().ok().map(|(_, c)| c))
             .collect::<Vec<_>>();
         let n = self.session.processes.load(Ordering::Relaxed);
@@ -1458,7 +1486,7 @@ impl SharedAnalyzerRuntime {
                 tracing::error!(%e,"failed to resize proc-macro pool");
             }
         }
-        triomphe::Arc::from_iter(world.proc_macro_clients_for(&self.session.workspace_indexes))
+        triomphe::Arc::from_iter(world.proc_macro_clients_for(&self.session.workspace_ids))
     }
 
     pub(crate) fn finish_reload(&self, result: anyhow::Result<()>) -> bool {
@@ -1509,7 +1537,7 @@ impl SharedAnalyzerRuntime {
             .world
             .lock()
             .expect("shared world mutex poisoned")
-            .build_data_pending(&self.session.workspace_indexes)
+            .build_data_pending(&self.session.workspace_ids)
     }
 
     pub(crate) fn proc_macros_pending(&self) -> bool {
@@ -1524,7 +1552,7 @@ impl SharedAnalyzerRuntime {
             .expect("shared world mutex poisoned");
         let operation_keys = self.operation_keys();
         world.proc_macros_pending(
-            &self.session.workspace_indexes,
+            &self.session.workspace_ids,
             operation_keys.as_deref(),
             config,
         )
@@ -1542,7 +1570,7 @@ impl SharedAnalyzerRuntime {
             .expect("shared world mutex poisoned");
         let operation_keys = self.operation_keys();
         world.proc_macro_load_request(
-            &self.session.workspace_indexes,
+            &self.session.workspace_ids,
             &config.load.key.ignored_proc_macros,
             operation_keys.as_deref(),
             Some(config),
@@ -1599,7 +1627,7 @@ impl SharedAnalyzerRuntime {
             .lock()
             .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?
             .build_data_snapshot(
-                &self.session.workspace_indexes,
+                &self.session.workspace_ids,
                 workspaces,
                 build_scripts,
                 config,
@@ -1627,8 +1655,8 @@ impl SharedAnalyzerRuntime {
         Ok(committed)
     }
 
-    fn workspace_indexes(&self) -> &[usize] {
-        &self.session.workspace_indexes
+    fn workspace_ids(&self) -> &[WorkspaceId] {
+        &self.session.workspace_ids
     }
 
     fn refresh_session_cache_from_world(&self) {
@@ -1646,7 +1674,7 @@ impl SharedAnalyzerRuntime {
             .file_mappings
             .lock()
             .expect("shared analyzer file mappings mutex poisoned");
-        mappings.refresh(world, self.session_id(), self.workspace_indexes());
+        mappings.refresh(world, self.session_id(), self.workspace_ids());
     }
 
     fn analysis_snapshot(
@@ -1678,7 +1706,7 @@ impl SharedAnalyzerRuntime {
             self.refresh_session_cache(world);
             Arc::new(world.session_crate_view(
                 overlay,
-                self.workspace_indexes(),
+                self.workspace_ids(),
                 &self.session.excluded_paths,
             ))
         }))
@@ -1790,7 +1818,7 @@ impl SharedAnalyzerRuntime {
         let db = world.host.raw_database();
         let mut files = Vec::new();
 
-        for workspace in world.loaded_workspaces_in(self.workspace_indexes()) {
+        for workspace in world.loaded_workspaces_in(self.workspace_ids()) {
             for (file_id, path) in workspace._vfs.iter() {
                 if !workspace._vfs.exists(file_id)
                     || path.name_and_extension() != Some(("rust-analyzer", Some("toml")))
@@ -1831,7 +1859,7 @@ impl SharedAnalyzerRuntime {
             .expect("shared world mutex poisoned");
         let db = world.host.raw_database();
         world
-            .loaded_workspaces_in(self.workspace_indexes())
+            .loaded_workspaces_in(self.workspace_ids())
             .find_map(|workspace| {
                 workspace._vfs.minicore_files.iter().rev().find_map(|&id| {
                     let file = &workspace._vfs.files_by_id[&id];
@@ -1852,7 +1880,7 @@ impl SharedAnalyzerRuntime {
             .world
             .lock()
             .expect("shared world mutex poisoned")
-            .source_root_parent_map(self.workspace_indexes())
+            .source_root_parent_map(self.workspace_ids())
     }
 
     pub(crate) fn source_root_for_path(&self, path: &VfsPath) -> Option<(SourceRootId, bool)> {
@@ -1860,7 +1888,7 @@ impl SharedAnalyzerRuntime {
             .world
             .lock()
             .expect("shared world mutex poisoned")
-            .source_root_for_path(self.workspace_indexes(), path)
+            .source_root_for_path(self.workspace_ids(), path)
     }
 }
 
@@ -1916,7 +1944,7 @@ struct SharedFileMappings {
 }
 
 impl SharedFileMappings {
-    fn refresh(&mut self, world: &SharedWorld, session_id: u64, workspaces: &[usize]) {
+    fn refresh(&mut self, world: &SharedWorld, session_id: u64, workspaces: &[WorkspaceId]) {
         let layers = || {
             world
                 .loaded_workspaces_in(workspaces)
@@ -2025,7 +2053,7 @@ pub(crate) struct SharedBaseFileChange {
 
 struct WorkspaceUpdate {
     excluded_paths: Vec<String>,
-    workspace_indexes: Vec<usize>,
+    workspaces: Vec<Arc<Workspace>>,
     generation: Arc<AtomicU64>,
     pending: Arc<AtomicBool>,
     sender: crossbeam_channel::Sender<()>,
@@ -2209,14 +2237,14 @@ impl LoadedWorkspace {
 }
 
 struct PreparedWorkspaceLoad {
-    root_key: String,
+    id: WorkspaceId,
     workspace: LoadedWorkspace,
     texts: FxHashMap<FileId, Option<String>>,
     scope: Arc<scan::ScanScope>,
 }
 
 struct BuildDataWorkspace {
-    index: usize,
+    index: WorkspaceId,
     workspace: ProjectWorkspace,
     files: Arc<LoadedWorkspaceFiles>,
     build_data_loaded: bool,
@@ -2230,7 +2258,7 @@ struct BuildDataSnapshot {
 }
 
 struct PreparedBuildDataWorkspace {
-    index: usize,
+    index: WorkspaceId,
     workspace: ProjectWorkspace,
     files: Arc<LoadedWorkspaceFiles>,
     source_root_config: SourceRootConfig,
@@ -2257,11 +2285,11 @@ enum BuildDataScope {
 #[derive(Debug)]
 pub(crate) struct SharedProcMacroLoadResponse {
     pub(crate) generation: u64,
-    pub(crate) workspaces: Vec<(usize, Vec<ProcMacroLoad>)>,
+    pub(crate) workspaces: Vec<(WorkspaceId, Vec<ProcMacroLoad>)>,
 }
 
 struct SharedProcMacroWorkspace {
-    index: usize,
+    index: WorkspaceId,
     client: Option<Result<ProcMacroClient, ProcMacroLoadingError>>,
     paths: ProcMacroPaths,
 }
@@ -2462,8 +2490,7 @@ struct SharedWorld {
     scans: scan::Scans,
     base_file_ids: Arc<SharedBaseFileIds>,
     host: AnalysisHost,
-    loaded_workspaces: Vec<LoadedWorkspace>,
-    workspace_indexes: BTreeMap<String, usize>,
+    loaded_workspaces: Workspaces,
     base_crates: Vec<ide::Crate>,
     roots: roots::WorldRoots,
     base_root_count: usize,
@@ -2475,7 +2502,6 @@ struct SharedWorld {
     applied_local_roots: rustc_hash::FxHashSet<SourceRootId>,
     applied_library_roots: rustc_hash::FxHashSet<SourceRootId>,
     applied_overlay_files: rustc_hash::FxHashSet<FileId>,
-    active_sessions: usize,
     _lifetime: WorldLifetime,
 }
 
@@ -2496,8 +2522,7 @@ impl SharedWorld {
             scans: Default::default(),
             base_file_ids: Arc::new(SharedBaseFileIds::default()),
             host,
-            loaded_workspaces: Vec::new(),
-            workspace_indexes: BTreeMap::new(),
+            loaded_workspaces: Workspaces::default(),
             base_crates: Vec::new(),
             roots: Default::default(),
             base_root_count: 0,
@@ -2509,7 +2534,6 @@ impl SharedWorld {
             applied_local_roots: rustc_hash::FxHashSet::default(),
             applied_library_roots: rustc_hash::FxHashSet::default(),
             applied_overlay_files: rustc_hash::FxHashSet::default(),
-            active_sessions: 0,
             _lifetime: WorldLifetime,
         }
     }
@@ -2526,7 +2550,6 @@ impl SharedWorld {
     ) {
         static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-        self.active_sessions += 1;
         let (sender, receiver) = crossbeam_channel::bounded(1);
         let pending = Arc::new(AtomicBool::new(false));
         self.session_overlays
@@ -2534,7 +2557,11 @@ impl SharedWorld {
         self.workspace_updates.insert(
             id,
             WorkspaceUpdate {
-                workspace_indexes: view.workspaces.clone(),
+                workspaces: view
+                    .workspaces
+                    .iter()
+                    .map(|id| id.0.upgrade().expect("workspace is being registered"))
+                    .collect(),
                 excluded_paths: view.excluded_paths.clone(),
                 generation,
                 pending: Arc::clone(&pending),
@@ -2544,13 +2571,13 @@ impl SharedWorld {
         (id, self.access(), receiver, pending)
     }
 
-    fn notify_workspace_updates(&self, session_id: u64, workspace_indexes: &[usize]) {
+    fn notify_workspace_updates(&self, session_id: u64, workspace_ids: &[WorkspaceId]) {
         for (&id, update) in &self.workspace_updates {
             if id != session_id
                 && update
-                    .workspace_indexes
+                    .workspaces
                     .iter()
-                    .any(|index| workspace_indexes.contains(index))
+                    .any(|ws| workspace_ids.contains(&WorkspaceId::new(ws)))
                 && !update.pending.swap(true, Ordering::SeqCst)
             {
                 _ = update.sender.try_send(());
@@ -2558,8 +2585,7 @@ impl SharedWorld {
         }
     }
 
-    fn unregister_session(&mut self, session_id: u64) -> bool {
-        self.workspace_updates.remove(&session_id);
+    fn unregister_session(&mut self, session_id: u64, workspaces: &[WorkspaceId]) -> bool {
         let old_files = self
             .session_overlays
             .remove(&session_id)
@@ -2571,8 +2597,30 @@ impl SharedWorld {
                     .map(|(key, file)| (key, file.overlay_file))
             })
             .collect::<Vec<_>>();
+        let mut unused = rustc_hash::FxHashSet::default();
+        let mut changed = false;
+        for id in workspaces {
+            if id.0.strong_count() == 0
+                && let Some(old) = self.loaded_workspaces.shift_remove(id)
+            {
+                changed = true;
+                unused.extend(
+                    old._vfs
+                        .iter()
+                        .filter(|(id, _)| old._vfs.exists(*id))
+                        .map(|(id, _)| id),
+                );
+            }
+        }
+        if changed {
+            unused.retain(|&id| !self.loaded_workspaces.values().any(|ws| ws._vfs.exists(id)));
+            let texts = unused.into_iter().map(|id| (id, None)).collect();
+            if let Err(error) = self.apply_base_inputs(texts, Default::default()) {
+                tracing::error!(%error, "failed to unload workspaces");
+            }
+        }
         if old_files.is_empty() {
-            return false;
+            return changed;
         }
         if let Err(error) = self.rebuild_overlay_inputs(old_files) {
             tracing::error!("failed to unregister shared analyzer session {session_id}: {error}");
@@ -2582,7 +2630,7 @@ impl SharedWorld {
     }
 
     fn workspace_summaries(&self, view: &WorkspaceView) -> Vec<WorkspaceSummary> {
-        view.workspace_indexes()
+        view.workspace_ids()
             .filter_map(|index| self.loaded_workspaces.get(index))
             .map(|workspace| workspace.summary().clone())
             .collect()
@@ -2591,7 +2639,7 @@ impl SharedWorld {
     fn priming_scope(
         &self,
         session_id: u64,
-        workspaces: &[usize],
+        workspaces: &[WorkspaceId],
         view: &ide_db::base_db::CrateView,
         state: &crate::global_state::GlobalState,
     ) -> triomphe::Arc<[ide::Crate]> {
@@ -2620,16 +2668,16 @@ impl SharedWorld {
 
     fn loaded_workspaces_in<'a>(
         &'a self,
-        workspaces: &'a [usize],
+        workspaces: &'a [WorkspaceId],
     ) -> impl Iterator<Item = &'a LoadedWorkspace> + 'a {
         workspaces
             .iter()
-            .filter_map(|&index| self.loaded_workspaces.get(index))
+            .filter_map(|index| self.loaded_workspaces.get(index))
     }
 
     pub(crate) fn source_root_parent_map(
         &self,
-        workspaces: &[usize],
+        workspaces: &[WorkspaceId],
     ) -> FxHashMap<SourceRootId, SourceRootId> {
         self.loaded_workspaces_in(workspaces)
             .flat_map(|ws| ws.source_root_parent_map.iter().map(|(&a, &b)| (a, b)))
@@ -2638,7 +2686,7 @@ impl SharedWorld {
 
     pub(crate) fn source_root_for_path(
         &self,
-        workspaces: &[usize],
+        workspaces: &[WorkspaceId],
         path: &VfsPath,
     ) -> Option<(SourceRootId, bool)> {
         let path = normalize_vfs_path(path);
@@ -2672,7 +2720,7 @@ impl SharedWorld {
     fn session_crate_view(
         &self,
         overlay: &ActiveSessionOverlay,
-        workspaces: &[usize],
+        workspaces: &[WorkspaceId],
         excluded_paths: &[String],
     ) -> ide_db::base_db::CrateView {
         let db = self.host.raw_database();
@@ -2693,7 +2741,7 @@ impl SharedWorld {
 
         let Some(path) = self
             .loaded_workspaces
-            .iter()
+            .values()
             .find_map(|workspace| workspace._vfs.path(file_id))
         else {
             return false;
@@ -2704,18 +2752,22 @@ impl SharedWorld {
             .any(|excluded| path.starts_with(excluded))
     }
 
-    fn base_file(&self, workspaces: &[usize], path: &VfsPath) -> Option<FileId> {
+    fn base_file(&self, workspaces: &[WorkspaceId], path: &VfsPath) -> Option<FileId> {
         let key = path.to_string();
         self.loaded_workspaces_in(workspaces)
             .find_map(|workspace| workspace._vfs.file_id(&key))
     }
 
-    fn base_file_exists(&self, workspaces: &[usize], file_id: FileId) -> bool {
+    fn base_file_exists(&self, workspaces: &[WorkspaceId], file_id: FileId) -> bool {
         self.loaded_workspaces_in(workspaces)
             .any(|workspace| workspace._vfs.exists(file_id))
     }
 
-    fn base_line_endings(&self, workspaces: &[usize], file_id: FileId) -> Option<LineEndings> {
+    fn base_line_endings(
+        &self,
+        workspaces: &[WorkspaceId],
+        file_id: FileId,
+    ) -> Option<LineEndings> {
         self.loaded_workspaces_in(workspaces).find_map(|workspace| {
             workspace
                 ._vfs
@@ -2747,20 +2799,20 @@ impl SharedWorld {
 
 #[derive(Clone, Debug)]
 struct WorkspaceView {
-    workspaces: Vec<usize>,
+    workspaces: Vec<WorkspaceId>,
     excluded_paths: Vec<String>,
 }
 
 impl WorkspaceView {
-    fn new(workspaces: Vec<usize>, excluded_paths: Vec<String>) -> Self {
+    fn new(workspaces: Vec<WorkspaceId>, excluded_paths: Vec<String>) -> Self {
         Self {
             workspaces,
             excluded_paths,
         }
     }
 
-    fn workspace_indexes(&self) -> impl Iterator<Item = usize> + '_ {
-        self.workspaces.iter().copied()
+    fn workspace_ids(&self) -> impl Iterator<Item = &WorkspaceId> {
+        self.workspaces.iter()
     }
 
     fn excluded_paths(&self) -> &[String] {
