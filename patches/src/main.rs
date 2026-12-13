@@ -9,6 +9,7 @@ mod ide_db;
 mod load_cargo;
 mod notify;
 mod proc_macro_api;
+mod project_model;
 mod ra;
 
 fn main() -> Result<()> {
@@ -86,6 +87,7 @@ fn main() -> Result<()> {
             "analyzed-ra-ide" => ide::patch(&mut sources)?,
             "analyzed-ra-ide-db" => ide_db::patch(&mut sources)?,
             "analyzed-ra-load-cargo" => load_cargo::patch(&mut sources)?,
+            "analyzed-ra-project-model" => project_model::patch(&mut sources)?,
             _ => {}
         }
         let overlay = patches.join(name);

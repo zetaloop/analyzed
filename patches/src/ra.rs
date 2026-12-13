@@ -834,6 +834,13 @@ fn patch_op_queue_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_reload_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(
+            item("GlobalState::reload_flycheck")
+                .call("clone")
+                .references("ws"),
+        )?
+        .set_value("ws.cargo_version().cloned()")?;
     for variant in ["Once", "PerWorkspace"] {
         source
             .select(
@@ -988,6 +995,9 @@ fn patch_dispatch_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_request_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(item("handle_run_test").call("as_ref").references("ws"))?
+        .set_value("ws.cargo_version()")?;
     let save = item("handle_memory_usage")
         .if_expr()
         .has(root().condition().call("dhat_output_file"));
