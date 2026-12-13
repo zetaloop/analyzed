@@ -6,8 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to publish
+        description: Published release tag
         required: true
+        type: string
+
+concurrency: publish-${{ inputs.tag || github.event.release.tag_name }}
 
 jobs:
   crates:
@@ -17,44 +20,66 @@ jobs:
     permissions:
       id-token: write
       contents: read
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
 
       - name: Install Rust toolchain
         run: rustup update --no-self-update stable
 
-      - name: Generate patched crates
-        run: cargo patches
+      - name: Select unpublished crates
+        id: plan
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps --locked |
+            jq -er '.packages[] | select(.name == "analyzed") | .version')
+          test "$RELEASE_TAG" = "v$version"
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = false
+          cargo patches
+
+          plan() {
+            local members name url published
+            local pending=()
+            members=$(cargo metadata --manifest-path "$2" --format-version 1 --no-deps --locked |
+              jq -r '.packages[] | select(.publish != []) | .name')
+            for name in $members; do
+              url="https://index.crates.io/${name:0:2}/${name:2:2}/$name"
+              published=$(curl -fsS -A "analyzed/$version (https://github.com/$GITHUB_REPOSITORY)" "$url" |
+                jq -ers --arg v "$version" 'select(length > 0) | any(.[]; .vers == $v) | tostring')
+              if [[ "$published" == false ]]; then pending+=(-p "$name"); fi
+            done
+            echo "$1=${pending[*]}" >> "$GITHUB_OUTPUT"
+          }
+          plan backend patches/target/out/Cargo.toml
+          plan product Cargo.toml
 
       - name: Authenticate with crates.io
+        if: steps.plan.outputs.backend || steps.plan.outputs.product
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
 
       - name: Publish
-        run: |
-          for manifest in patches/target/out/Cargo.toml Cargo.toml; do
-            cargo fetch --manifest-path "$manifest"
-            members=$(cargo metadata --manifest-path "$manifest" --format-version 1 --no-deps --locked |
-              jq -r '.packages[] | select(.publish != []) | "\(.name)@\(.version)"')
-            excludes=()
-            for spec in $members; do
-              name=${spec%@*}
-              version=${spec#*@}
-              if curl -sf "https://index.crates.io/${name:0:2}/${name:2:2}/$name" |
-                jq -se --arg v "$version" 'any(.[]; .vers == $v)' >/dev/null; then
-                echo "already published: $spec"
-                excludes+=(--exclude "$name")
-              fi
-            done
-            if [ $((${#excludes[@]} / 2)) -lt "$(wc -w <<<"$members")" ]; then
-              cargo publish --manifest-path "$manifest" --workspace --locked --allow-dirty "${excludes[@]}"
-            fi
-          done
+        if: steps.auth.outcome == 'success'
+        shell: bash
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BACKEND: ${{ steps.plan.outputs.backend }}
+          PRODUCT: ${{ steps.plan.outputs.product }}
+        run: |
+          publish() {
+            if [[ -n "$2" ]]; then
+              local packages
+              read -ra packages <<< "$2"
+              cargo fetch --manifest-path "$1"
+              cargo publish --manifest-path "$1" --locked --allow-dirty "${packages[@]}"
+            fi
+          }
+          publish patches/target/out/Cargo.toml "$BACKEND"
+          publish Cargo.toml "$PRODUCT"
