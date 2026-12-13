@@ -25,6 +25,8 @@ Each release pins a single rust-analyzer release; `cargo patches` generates the 
 
 Point your editor's rust-analyzer binary setting at `analyzed`. The first session starts the daemon in the background automatically.
 
+When loading a workspace, checking code, or running tests, `analyzed` checks `CARGO` first, then searches `PATH` and finally `$CARGO_HOME/bin`. It applies `cargo.extraEnv` before lookup. `check.extraEnv` applies only to checks.
+
 The daemon stays running after editors close, and new sessions attach to an existing daemon if one is already listening. Run `analyzed stop` before upgrading `analyzed` so the running daemon exits and the next session launches the new binary.
 
 ```sh

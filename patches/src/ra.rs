@@ -48,6 +48,8 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     })?;
     sources.edit("src/diagnostics.rs", patch_diagnostics_source)?;
     sources.edit("src/flycheck.rs", |source| {
+        source.select(item("FlycheckActor::check_command").call("path"))?
+            .forward("project_model::tool_path", &["&cargo_options.extra_env"])?;
         source.select(root())?.mount_module("mod process", "flycheck/process.rs")?;
         source.select(item("CheckMessage"))?.add_attribute("#[derive(Clone)]")?;
         let parameter="runtime: crate::shared_analyzer::SharedAnalyzerRuntimeWeak";
@@ -59,6 +61,11 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
         source.select(item("FlycheckActor").field("command_handle"))?.set_type("Option<process::Subscription>")?;
         source.select(item("FlycheckActor::run").call("CommandHandle::spawn"))?.forward("process::Subscription::spawn",&["self.runtime.check_inputs(&self.root, self.config.invocation_strategy() == InvocationStrategy::Once, saved_file.is_some())"])?;
         Ok(())
+    })?;
+    sources.edit("src/test_runner.rs", |source| {
+        source
+            .select(item("CargoTestHandle::new").call("path"))?
+            .forward("project_model::tool_path", &["&options.extra_env"])
     })?;
     sources.edit("src/global_state.rs", patch_global_state_source)?;
     sources.edit("src/mem_docs.rs", |source| {

@@ -1,6 +1,22 @@
 use r#override::{Result, Sources, item, root};
 
 pub(super) fn patch(sources: &mut Sources) -> Result<()> {
+    sources.edit("src/lib.rs", |source| {
+        source
+            .select(root())?
+            .mount_module("mod tools", "tools.rs")?;
+        source.select(root())?.add_use("pub use tools::tool_path;")
+    })?;
+    sources.edit("src/sysroot.rs", |source| {
+        for method in ["prefer_proxy", "path"] {
+            source
+                .select(item("Sysroot::tool").call(method))?
+                .forward("crate::tool_path", &["envs"])?;
+        }
+        source
+            .select(item("discover_sysroot_dir").call("path"))?
+            .forward("crate::tool_path", &["extra_env"])
+    })?;
     sources.edit("src/cargo_workspace.rs", |source| {
         source
             .select(item("CargoWorkspace"))?
