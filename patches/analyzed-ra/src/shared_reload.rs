@@ -148,11 +148,11 @@ impl GlobalState {
     }
 
     pub(crate) fn update_configuration(&mut self, config: Config) {
-        let world_changed = match (
+        let load_changed = match (
             crate::shared_analyzer::shared_analyzer_context_from_config(&self.config),
             crate::shared_analyzer::shared_analyzer_context_from_config(&config),
         ) {
-            (Ok((old, _)), Ok((new, _))) => old.shared_world != new.shared_world,
+            (Ok((old, _)), Ok((new, _))) => old.load != new.load,
             _ => true,
         };
         let _p = tracing::info_span!("GlobalState::update_configuration").entered();
@@ -162,13 +162,13 @@ impl GlobalState {
         self.update_project_configuration(&old_config);
         self.update_cargo_configuration(&old_config);
 
-        if world_changed && !self.fetch_workspaces_queue.op_requested() {
+        if load_changed && !self.fetch_workspaces_queue.op_requested() {
             let req = FetchWorkspaceRequest {
                 path: None,
                 force_crate_graph_reload: false,
             };
             self.fetch_workspaces_queue
-                .request_op("analysis database config changed".to_owned(), req);
+                .request_op("workspace load config changed".to_owned(), req);
         }
     }
 

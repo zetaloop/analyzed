@@ -457,7 +457,7 @@ impl SharedWorld {
                     let (_, path) = source.paths[id]
                         .as_ref()
                         .expect("loaded macros have a library");
-                    let attributes = ws.load.expand_proc_attr_macros
+                    let attributes = ws.load.key.expand_proc_attr_macros
                         || !macros
                             .iter()
                             .any(|it| it.kind == load_cargo::ProcMacroKind::Attr);

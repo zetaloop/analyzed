@@ -50,20 +50,8 @@ impl DaemonRequest {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct BackendKey {
-    pub shared_world: SharedWorldKey,
+    pub load: WorkspaceLoadKey,
     pub workspace_view: WorkspaceViewKey,
-}
-
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-pub struct SharedWorldKey {
-    pub cargo: CargoConfigKey,
-    pub database: DatabaseConfigKey,
-    pub load: SharedWorldLoadKey,
-}
-
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-pub struct DatabaseConfigKey {
-    pub expand_proc_attr_macros: bool,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -89,7 +77,9 @@ pub struct CargoConfigKey {
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-pub struct SharedWorldLoadKey {
+pub struct WorkspaceLoadKey {
+    pub cargo: CargoConfigKey,
+    pub expand_proc_attr_macros: bool,
     pub load_out_dirs_from_check: bool,
     pub proc_macro_server: ProcMacroServerKey,
     pub ignored_proc_macros: Vec<(Box<str>, Vec<Box<str>>)>,

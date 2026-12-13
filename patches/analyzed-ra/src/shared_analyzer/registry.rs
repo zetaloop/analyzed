@@ -29,29 +29,19 @@ pub struct SharedAnalyzerRegistry {
 #[derive(Default)]
 struct SharedAnalyzerRegistryState {
     waiters: Vec<ReadyNotification>,
-    worlds: FxHashMap<SharedAnalyzerWorldKey, SharedAnalyzerWorldEntry>,
-    views: FxHashMap<SharedAnalyzerBackendKey, SharedAnalyzerViewEntry>,
+    world: Weak<Mutex<SharedWorld>>,
+    views: FxHashMap<SharedAnalyzerBackendKey, BTreeSet<u64>>,
     workspaces: FxHashMap<WorkspaceKey, Weak<Workspace>>,
     operations: FxHashMap<
-        SharedAnalyzerWorldKey,
+        Arc<SharedAnalyzerLoadKey>,
         VecDeque<(SharedAnalyzerBackendKey, Arc<SharedAnalyzerReload>)>,
     >,
-    normal_operations: FxHashMap<SharedAnalyzerWorldKey, Vec<Arc<SharedAnalyzerReload>>>,
-}
-
-struct SharedAnalyzerWorldEntry {
-    client_sessions: usize,
-    world: Arc<Mutex<SharedWorld>>,
-}
-
-struct SharedAnalyzerViewEntry {
-    client_sessions: usize,
-    view: WorkspaceView,
+    normal_operations: FxHashMap<Arc<SharedAnalyzerLoadKey>, Vec<Arc<SharedAnalyzerReload>>>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct WorkspaceKey {
-    world: SharedAnalyzerWorldKey,
+    load: Arc<SharedAnalyzerLoadKey>,
     project: String,
 }
 
@@ -92,76 +82,59 @@ impl SharedAnalyzerRegistry {
         continuation: Option<SharedAnalyzerOperationToken>,
         progress: &(dyn Fn(String) + Sync),
     ) -> anyhow::Result<SharedAnalyzerSession> {
-        let world = self.retain_world(&key.shared_world)?;
-
+        let world = {
+            let mut state = self.state()?;
+            state.world.upgrade().unwrap_or_else(|| {
+                let world = Arc::new(Mutex::new(SharedWorld::new()));
+                state.world = Arc::downgrade(&world);
+                world
+            })
+        };
         let reload = reload || reload_path.is_some() || continuation.is_some();
-        let result = (|| {
-            let (workspaces, reload_operation) = if !load {
-                (Vec::new(), None)
-            } else if reload {
-                let (workspaces, operation) = self.reload_workspaces(
-                    key.clone(),
-                    Arc::clone(&world),
-                    &config,
-                    continuation.as_ref(),
-                    progress,
-                )?;
-                (workspaces.into_iter().map(Ok).collect(), operation)
-            } else {
-                (
-                    self.load_workspaces(
-                        key.shared_world.clone(),
-                        Arc::clone(&world),
-                        &config,
-                        progress,
-                    ),
-                    None,
-                )
-            };
-            let view = WorkspaceView::new(
-                workspaces
-                    .iter()
-                    .filter_map(|workspace| workspace.as_ref().ok().map(WorkspaceId::new))
-                    .collect(),
-                config.excluded_paths().to_vec(),
-            );
-            {
-                let mut state = self.state()?;
-                match state.views.entry(key.clone()) {
-                    Entry::Occupied(mut entry) => {
-                        entry.get_mut().client_sessions += 1;
-                        entry.get_mut().view = view.clone();
-                    }
-                    Entry::Vacant(entry) => {
-                        entry.insert(SharedAnalyzerViewEntry {
-                            client_sessions: 1,
-                            view: view.clone(),
-                        });
-                    }
-                }
-            }
-
-            Ok(SharedAnalyzerSession::new(
-                world,
-                view,
-                Arc::downgrade(self),
+        let (workspaces, reload_operation) = if !load {
+            (Vec::new(), None)
+        } else if reload {
+            let (workspaces, operation) = self.reload_workspaces(
                 key.clone(),
-                Arc::clone(&config),
-                reload_operation,
-                workspaces,
-            ))
-        })();
-
-        if result.is_err() {
-            self.release_world(&key.shared_world);
-        }
-
-        result
+                Arc::clone(&world),
+                &config,
+                continuation.as_ref(),
+                progress,
+            )?;
+            (workspaces.into_iter().map(Ok).collect(), operation)
+        } else {
+            (
+                self.load_workspaces(key.load.clone(), Arc::clone(&world), &config, progress),
+                None,
+            )
+        };
+        let view = WorkspaceView::new(
+            workspaces
+                .iter()
+                .filter_map(|workspace| workspace.as_ref().ok().map(WorkspaceId::new))
+                .collect(),
+            config.excluded_paths().to_vec(),
+        );
+        let session = SharedAnalyzerSession::new(
+            world,
+            view,
+            Arc::downgrade(self),
+            key.clone(),
+            config,
+            reload_operation,
+            workspaces,
+        );
+        self.state()?
+            .views
+            .entry(key)
+            .or_default()
+            .insert(session.runtime.session_id());
+        Ok(session)
     }
 
     fn load_workspaces(
         &self,
-        world_key: SharedAnalyzerWorldKey,
+        load: Arc<SharedAnalyzerLoadKey>,
         world: Arc<Mutex<SharedWorld>>,
         config: &SharedAnalyzerConfig,
         progress: &(dyn Fn(String) + Sync),
@@ -171,7 +144,7 @@ impl SharedAnalyzerRegistry {
         for (load_key, source) in config.workspace_sources() {
             workspaces.push(
                 self.ensure_workspace_loaded(
-                    world_key.clone(),
+                    load.clone(),
                     Arc::clone(&world),
                     load_key,
                     source,
@@ -271,7 +244,7 @@ impl SharedAnalyzerRegistry {
             Some(reload) => reload,
             None => self.enqueue_operation(key.clone())?,
         };
-        if let Err(error) = self.wait_operation_ready(&key.shared_world, &reload) {
+        if let Err(error) = self.wait_operation_ready(&key.load, &reload) {
             self.cancel_operation(&key, &reload);
             return Err(error);
         }
@@ -282,7 +255,7 @@ impl SharedAnalyzerRegistry {
             let mut sources = Vec::new();
             for (project, source) in config.workspace_sources() {
                 let load_key = WorkspaceKey {
-                    world: key.shared_world.clone(),
+                    load: key.load.clone(),
                     project,
                 };
                 let owner = self
@@ -330,18 +303,18 @@ impl SharedAnalyzerRegistry {
         key: SharedAnalyzerBackendKey,
     ) -> anyhow::Result<Arc<SharedAnalyzerReload>> {
         let mut state = self.state()?;
-        let world_key = key.shared_world.clone();
+        let load_key = key.load.clone();
         let pending = state
             .workspaces
             .iter()
-            .filter(|(key, _)| key.world == world_key)
+            .filter(|(key, _)| key.load == load_key)
             .filter_map(|(_, load)| load.upgrade())
             .filter(|load| load.done.get().is_none())
             .map(|load| load.done.clone())
             .chain(
                 state
                     .normal_operations
-                    .get(&world_key)
+                    .get(&load_key)
                     .into_iter()
                     .flatten()
                     .map(|op| op.done.clone()),
@@ -353,7 +326,7 @@ impl SharedAnalyzerRegistry {
         });
         state
             .operations
-            .entry(world_key)
+            .entry(load_key)
             .or_default()
             .push_back((key, Arc::clone(&operation)));
         Ok(operation)
@@ -361,7 +334,7 @@ impl SharedAnalyzerRegistry {
 
     fn wait_operation_ready(
         &self,
-        world_key: &SharedAnalyzerWorldKey,
+        load_key: &Arc<SharedAnalyzerLoadKey>,
         operation: &Arc<SharedAnalyzerReload>,
     ) -> anyhow::Result<()> {
         for done in &operation.pending {
@@ -370,7 +343,7 @@ impl SharedAnalyzerRegistry {
         loop {
             let predecessor = {
                 let state = self.state()?;
-                let queue = state.operations.get(world_key).ok_or_else(|| {
+                let queue = state.operations.get(load_key).ok_or_else(|| {
                     anyhow::format_err!("shared operation is no longer registered")
                 })?;
                 if queue
@@ -403,14 +376,11 @@ impl SharedAnalyzerRegistry {
             anyhow::format_err!("shared operation phase mutex is poisoned: {error}")
         })?;
         let state = self.state()?;
-        let active = state
-            .operations
-            .get(&key.shared_world)
-            .is_some_and(|queue| {
-                queue.front().is_some_and(|(active_key, active)| {
-                    active_key == key && Arc::ptr_eq(active, operation)
-                })
-            });
+        let active = state.operations.get(&key.load).is_some_and(|queue| {
+            queue.front().is_some_and(|(active_key, active)| {
+                active_key == key && Arc::ptr_eq(active, operation)
+            })
+        });
         Ok(active && operation.continue_from(generation))
     }
 
@@ -423,15 +393,11 @@ impl SharedAnalyzerRegistry {
             anyhow::format_err!("shared operation phase mutex is poisoned: {error}")
         })?;
         let state = self.state()?;
-        if !state
-            .operations
-            .get(&key.shared_world)
-            .is_some_and(|queue| {
-                queue.front().is_some_and(|(active_key, active)| {
-                    active_key == key && Arc::ptr_eq(active, operation)
-                })
+        if !state.operations.get(&key.load).is_some_and(|queue| {
+            queue.front().is_some_and(|(active_key, active)| {
+                active_key == key && Arc::ptr_eq(active, operation)
             })
-        {
+        }) {
             anyhow::bail!("shared operation is no longer registered");
         }
         drop(state);
@@ -446,7 +412,7 @@ impl SharedAnalyzerRegistry {
         let operation = Arc::new(SharedAnalyzerReload::default());
         state
             .normal_operations
-            .entry(key.shared_world)
+            .entry(key.load)
             .or_default()
             .push(Arc::clone(&operation));
         Ok(operation)
@@ -460,7 +426,7 @@ impl SharedAnalyzerRegistry {
         let state = self.state()?;
         let Some(active) = state
             .operations
-            .get(&key.shared_world)
+            .get(&key.load)
             .and_then(|queue| queue.front())
             .map(|(_, operation)| operation)
         else {
@@ -477,7 +443,7 @@ impl SharedAnalyzerRegistry {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        let Some(operations) = state.normal_operations.get_mut(&key.shared_world) else {
+        let Some(operations) = state.normal_operations.get_mut(&key.load) else {
             return false;
         };
         let Some(index) = operations
@@ -489,7 +455,7 @@ impl SharedAnalyzerRegistry {
         operation.done.set(()).unwrap();
         operations.remove(index);
         if operations.is_empty() {
-            state.normal_operations.remove(&key.shared_world);
+            state.normal_operations.remove(&key.load);
         }
         state.wake_waiters();
         true
@@ -502,7 +468,7 @@ impl SharedAnalyzerRegistry {
         let state = self.state()?;
         Ok(state
             .operations
-            .get(&key.shared_world)
+            .get(&key.load)
             .and_then(|queue| queue.front())
             .map(|(_, operation)| Arc::clone(operation)))
     }
@@ -518,7 +484,7 @@ impl SharedAnalyzerRegistry {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        let Some(queue) = state.operations.get_mut(&key.shared_world) else {
+        let Some(queue) = state.operations.get_mut(&key.load) else {
             return false;
         };
         if !queue
@@ -530,7 +496,7 @@ impl SharedAnalyzerRegistry {
         operation.done.set(()).unwrap();
         queue.pop_front();
         if queue.is_empty() {
-            state.operations.remove(&key.shared_world);
+            state.operations.remove(&key.load);
         }
         state.wake_waiters();
         true
@@ -547,7 +513,7 @@ impl SharedAnalyzerRegistry {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        let Some(queue) = state.operations.get_mut(&key.shared_world) else {
+        let Some(queue) = state.operations.get_mut(&key.load) else {
             return;
         };
         let Some(index) = queue
@@ -559,59 +525,27 @@ impl SharedAnalyzerRegistry {
         operation.done.set(()).unwrap();
         queue.remove(index);
         if queue.is_empty() {
-            state.operations.remove(&key.shared_world);
+            state.operations.remove(&key.load);
         }
         state.wake_waiters();
     }
 
-    fn release_world(&self, key: &SharedAnalyzerWorldKey) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
-        let removed = release_world_state(&mut state, key);
-        drop(state);
-        drop(removed);
-    }
-
-    fn retain_world(
-        &self,
-        key: &SharedAnalyzerWorldKey,
-    ) -> anyhow::Result<Arc<Mutex<SharedWorld>>> {
-        let mut state = self.state()?;
-        let entry = match state.worlds.entry(key.clone()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let world = SharedWorld::new();
-                entry.insert(SharedAnalyzerWorldEntry {
-                    client_sessions: 0,
-                    world: Arc::new(Mutex::new(world)),
-                })
-            }
-        };
-
-        entry.client_sessions += 1;
-        Ok(Arc::clone(&entry.world))
-    }
-
     fn ensure_workspace_loaded(
         &self,
-        world_key: SharedAnalyzerWorldKey,
+        load: Arc<SharedAnalyzerLoadKey>,
         world: Arc<Mutex<SharedWorld>>,
-        load_key: String,
+        project: String,
         source: SharedAnalyzerWorkspaceLoadSource,
         config: &SharedAnalyzerConfig,
         progress: &(dyn Fn(String) + Sync),
     ) -> anyhow::Result<Arc<Workspace>> {
-        let registry_load_key = WorkspaceKey {
-            world: world_key,
-            project: load_key,
-        };
+        let registry_load_key = WorkspaceKey { load, project };
         loop {
             let (load, leader, active_operation) = {
                 let mut state = self.state()?;
                 let active_operation = state
                     .operations
-                    .get(&registry_load_key.world)
+                    .get(&registry_load_key.load)
                     .and_then(|queue| queue.front())
                     .map(|(_, operation)| Arc::clone(operation));
                 if let Some(active_operation) = active_operation {
@@ -672,73 +606,68 @@ impl SharedAnalyzerRegistry {
         }
     }
 
-    pub fn unregister(&self, key: &SharedAnalyzerBackendKey) {
+    pub(super) fn unregister(&self, key: &SharedAnalyzerBackendKey, id: u64) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-
         state.workspaces.retain(|_, ws| ws.strong_count() != 0);
-        if let Some(entry) = state.views.get_mut(key) {
-            entry.client_sessions = entry.client_sessions.saturating_sub(1);
-            if entry.client_sessions == 0 {
+        if let Some(sessions) = state.views.get_mut(key) {
+            sessions.remove(&id);
+            if sessions.is_empty() {
                 state.views.remove(key);
             }
         }
-
-        let removed = release_world_state(&mut state, &key.shared_world);
-        drop(state);
-        drop(removed);
     }
 
-    pub fn backend_snapshots(&self) -> Vec<SharedAnalyzerBackendSnapshot> {
-        let entries = {
+    pub fn backend_snapshots(&self) -> (Vec<SharedAnalyzerBackendSnapshot>, Option<usize>) {
+        let (world, views) = {
             let Ok(state) = self.state.lock() else {
-                return Vec::new();
+                return (Vec::new(), None);
             };
-            state
-                .views
-                .iter()
-                .filter_map(|(key, entry)| {
-                    let world = state.worlds.get(&key.shared_world)?;
-                    Some((
-                        key.clone(),
-                        entry.client_sessions,
-                        Arc::clone(&world.world),
-                        entry.view.clone(),
-                    ))
-                })
-                .collect::<Vec<_>>()
+            let Some(world) = state.world.upgrade() else {
+                return (Vec::new(), Some(0));
+            };
+            (world, state.views.clone())
         };
-
-        entries
+        let guard = world.try_lock();
+        let state = match &guard {
+            Ok(_) => BackendSnapshotState::Ready,
+            Err(std::sync::TryLockError::WouldBlock) => BackendSnapshotState::Busy,
+            Err(std::sync::TryLockError::Poisoned(_)) => BackendSnapshotState::Poisoned,
+        };
+        let world = guard.as_deref().ok();
+        let snapshots = views
             .into_iter()
-            .map(|(key, client_sessions, world, view)| {
-                let (state, overlay_sessions, overlay_files, workspace_loads) =
-                    match world.try_lock() {
-                        Ok(world) => (
-                            BackendSnapshotState::Ready,
-                            Some(world.active_overlay_sessions()),
-                            Some(world.overlay_files()),
-                            Some(world.workspace_summaries(&view)),
-                        ),
-                        Err(std::sync::TryLockError::WouldBlock) => {
-                            (BackendSnapshotState::Busy, None, None, None)
-                        }
-                        Err(std::sync::TryLockError::Poisoned(_)) => {
-                            (BackendSnapshotState::Poisoned, None, None, None)
-                        }
-                    };
-
+            .map(|(key, sessions)| {
+                let overlays = world.map(|world| {
+                    sessions
+                        .iter()
+                        .filter_map(|id| world.session_overlays.get(id))
+                });
+                let workspace_loads = world.map(|world| {
+                    let mut seen = rustc_hash::FxHashSet::default();
+                    sessions
+                        .iter()
+                        .filter_map(|id| world.workspace_updates.get(id))
+                        .flat_map(|view| &view.workspaces)
+                        .map(WorkspaceId::new)
+                        .filter(|id| seen.insert(id.clone()))
+                        .filter_map(|id| world.loaded_workspaces.get(&id))
+                        .map(|ws| ws.summary.clone())
+                        .collect()
+                });
                 SharedAnalyzerBackendSnapshot {
                     key,
                     state,
-                    client_sessions,
-                    overlay_sessions,
-                    overlay_files,
+                    client_sessions: sessions.len(),
+                    overlay_sessions: overlays.clone().map(Iterator::count),
+                    overlay_files: overlays
+                        .map(|overlays| overlays.flat_map(ActiveSessionOverlay::file_ids).count()),
                     workspace_loads,
                 }
             })
-            .collect()
+            .collect();
+        (snapshots, world.map(|w| w.loaded_workspaces.len()))
     }
 
     pub(crate) fn request_gc(&self) {
@@ -750,33 +679,18 @@ impl SharedAnalyzerRegistry {
             .state
             .lock()
             .expect("shared analyzer registry mutex poisoned");
-        let worlds = state
-            .worlds
-            .values()
-            .map(|entry| Arc::clone(&entry.world))
-            .collect::<Vec<_>>();
-        let mut worlds = worlds
-            .iter()
-            .map(|world| world.lock().expect("shared world mutex poisoned"))
-            .collect::<Vec<_>>();
-
-        for world in &mut worlds {
-            world.host.trigger_cancellation();
+        let world = state.world.upgrade();
+        let mut host = world
+            .as_ref()
+            .map(|world| world.lock().expect("shared world mutex poisoned"));
+        if let Some(host) = &mut host {
+            host.host.trigger_cancellation();
         }
-        // Every managed host is locked and advanced; no other database is analyzing.
+        // Registration is locked and every snapshot and standalone database is idle.
         unsafe { hir::collect_ty_garbage() };
+        drop(host);
+        drop(state);
     }
-}
-
-fn release_world_state(
-    state: &mut SharedAnalyzerRegistryState,
-    key: &SharedAnalyzerWorldKey,
-) -> Option<SharedAnalyzerWorldEntry> {
-    let entry = state.worlds.get_mut(key)?;
-    entry.client_sessions = entry.client_sessions.saturating_sub(1);
-    (entry.client_sessions == 0)
-        .then(|| state.worlds.remove(key))
-        .flatten()
 }
 
 impl<T: Clone> SharedAnalyzerWorkspaceLoad<T> {
@@ -853,7 +767,7 @@ impl SharedAnalyzerRegistryState {
             }
             let head = self
                 .operations
-                .get(&waiter.world)
+                .get(&waiter.load)
                 .and_then(|q| q.front())
                 .map(|(_, op)| op);
             let ready = match waiter.kind {

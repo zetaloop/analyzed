@@ -22,7 +22,7 @@ mod scan;
 pub(crate) use loader::{ChangedPath, DiskEvent, LoaderHandle};
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque, hash_map::Entry},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
     hash::{Hash, Hasher},
     path::PathBuf,
@@ -124,7 +124,7 @@ impl fmt::Debug for SharedAnalyzerOperationToken {
 
 pub(crate) struct SharedAnalyzerOperationWaiter {
     registry: Weak<SharedAnalyzerRegistry>,
-    world: SharedAnalyzerWorldKey,
+    load: Arc<SharedAnalyzerLoadKey>,
     operation: Arc<SharedAnalyzerReload>,
     kind: SharedAnalyzerOperationKind,
 }
@@ -328,20 +328,8 @@ impl SharedAnalyzerWritePermit {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharedAnalyzerBackendKey {
-    pub shared_world: SharedAnalyzerWorldKey,
+    pub load: Arc<SharedAnalyzerLoadKey>,
     pub workspace_view: SharedAnalyzerViewKey,
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct SharedAnalyzerWorldKey {
-    pub cargo: SharedAnalyzerCargoConfigKey,
-    pub database: SharedAnalyzerDatabaseConfigKey,
-    pub load: SharedAnalyzerLoadKey,
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct SharedAnalyzerDatabaseConfigKey {
-    pub expand_proc_attr_macros: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -358,6 +346,8 @@ impl Hash for SharedAnalyzerCargoConfigKey {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharedAnalyzerLoadKey {
+    pub cargo: SharedAnalyzerCargoConfigKey,
+    pub expand_proc_attr_macros: bool,
     pub load_out_dirs_from_check: bool,
     pub proc_macro_server: SharedAnalyzerProcMacroServerKey,
     pub ignored_proc_macros: Vec<(Box<str>, Vec<Box<str>>)>,
@@ -380,14 +370,6 @@ pub struct SharedAnalyzerViewKey {
 enum SharedAnalyzerWorkspaceLoadSource {
     Project(crate::config::LinkedProject),
     DetachedFile(ManifestPath),
-}
-
-pub(crate) fn shared_database_config_key(
-    config: &crate::config::Config,
-) -> SharedAnalyzerDatabaseConfigKey {
-    SharedAnalyzerDatabaseConfigKey {
-        expand_proc_attr_macros: config.expand_proc_attr_macros(),
-    }
 }
 
 pub(crate) fn shared_analyzer_context_from_config(
@@ -413,11 +395,7 @@ pub(crate) fn shared_analyzer_context_from_config(
     project_keys.dedup();
     let load = shared_load_config_from_config(config)?;
     let backend_key = SharedAnalyzerBackendKey {
-        shared_world: SharedAnalyzerWorldKey {
-            cargo: cargo_config_key(&load.cargo),
-            database: shared_database_config_key(config),
-            load: load.key.clone(),
-        },
+        load: Arc::clone(&load.key),
         workspace_view: SharedAnalyzerViewKey {
             projects: project_keys,
             excluded_paths: excluded_paths.clone(),
@@ -480,10 +458,9 @@ fn shared_detached_file_key(file: &ManifestPath) -> String {
 
 #[derive(Debug)]
 struct SharedLoadConfig {
-    expand_proc_attr_macros: bool,
     cargo: CargoConfig,
     processes: usize,
-    key: SharedAnalyzerLoadKey,
+    key: Arc<SharedAnalyzerLoadKey>,
     prefill_caches: bool,
     num_worker_threads: usize,
 }
@@ -522,11 +499,12 @@ fn shared_load_config_from_config(
     }
     ignored_proc_macros.sort();
 
+    let cargo = config.cargo(None);
     Ok(SharedLoadConfig {
-        expand_proc_attr_macros: config.expand_proc_attr_macros(),
-        cargo: config.cargo(None),
         processes: config.proc_macro_num_processes(),
-        key: SharedAnalyzerLoadKey {
+        key: Arc::new(SharedAnalyzerLoadKey {
+            cargo: cargo_config_key(&cargo),
+            expand_proc_attr_macros: config.expand_proc_attr_macros(),
             load_out_dirs_from_check: config.run_build_scripts(None),
             proc_macro_server: if config.expand_proc_macros() {
                 config
@@ -537,7 +515,8 @@ fn shared_load_config_from_config(
                 SharedAnalyzerProcMacroServerKey::None
             },
             ignored_proc_macros,
-        },
+        }),
+        cargo,
         prefill_caches: config.prefill_caches(),
         num_worker_threads: config.prime_caches_num_threads(),
     })
@@ -840,7 +819,7 @@ impl Drop for SharedAnalyzerRuntimeSession {
         }
         self.access.unregister_session(self.id);
         if let Some(registry) = lease.registry.upgrade() {
-            registry.unregister(&lease.key);
+            registry.unregister(&lease.key, self.id);
         }
     }
 }
@@ -937,7 +916,7 @@ impl SharedAnalyzerRuntime {
                 .session
                 .registry_lease
                 .key
-                .shared_world
+                .load
                 .cargo
                 .0
                 .environment
@@ -978,7 +957,7 @@ impl SharedAnalyzerRuntime {
             };
             let waiter = SharedAnalyzerOperationWaiter {
                 registry: lease.registry.clone(),
-                world: lease.key.shared_world.clone(),
+                load: lease.key.load.clone(),
                 operation,
                 kind: SharedAnalyzerOperationKind::Explicit,
             };
@@ -992,7 +971,7 @@ impl SharedAnalyzerRuntime {
         };
         let waiter = SharedAnalyzerOperationWaiter {
             registry: lease.registry.clone(),
-            world: lease.key.shared_world.clone(),
+            load: lease.key.load.clone(),
             operation,
             kind: SharedAnalyzerOperationKind::Explicit,
         };
@@ -1080,7 +1059,7 @@ impl SharedAnalyzerRuntime {
             .clone()?;
         Some(SharedAnalyzerOperationWaiter {
             registry: lease.registry.clone(),
-            world: lease.key.shared_world.clone(),
+            load: lease.key.load.clone(),
             operation,
             kind: SharedAnalyzerOperationKind::Explicit,
         })
@@ -1113,7 +1092,7 @@ impl SharedAnalyzerRuntime {
             .clone()?;
         Some(SharedAnalyzerOperationWaiter {
             registry: lease.registry.clone(),
-            world: lease.key.shared_world.clone(),
+            load: lease.key.load.clone(),
             operation,
             kind: SharedAnalyzerOperationKind::Normal,
         })
@@ -2213,10 +2192,6 @@ impl LoadedWorkspace {
             }
         }
     }
-
-    fn summary(&self) -> &WorkspaceSummary {
-        &self.summary
-    }
 }
 
 struct PreparedWorkspaceLoad {
@@ -2576,13 +2551,6 @@ impl SharedWorld {
         true
     }
 
-    fn workspace_summaries(&self, view: &WorkspaceView) -> Vec<WorkspaceSummary> {
-        view.workspace_ids()
-            .filter_map(|index| self.loaded_workspaces.get(index))
-            .map(|workspace| workspace.summary().clone())
-            .collect()
-    }
-
     fn priming_scope(
         &self,
         session_id: u64,
@@ -2731,17 +2699,6 @@ impl SharedWorld {
             .file_source_root(file_id)
             .source_root_id(self.host.raw_database()))
     }
-
-    fn active_overlay_sessions(&self) -> usize {
-        self.session_overlays.len()
-    }
-
-    fn overlay_files(&self) -> usize {
-        self.session_overlays
-            .values()
-            .flat_map(ActiveSessionOverlay::file_ids)
-            .count()
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -2756,10 +2713,6 @@ impl WorkspaceView {
             workspaces,
             excluded_paths,
         }
-    }
-
-    fn workspace_ids(&self) -> impl Iterator<Item = &WorkspaceId> {
-        self.workspaces.iter()
     }
 
     fn excluded_paths(&self) -> &[String] {

@@ -14,9 +14,9 @@ use std::{
 
 use analyzed_ipc::{
     BackendKey, BackendSnapshot, BackendSnapshotState, CargoConfigKey, DaemonRequest,
-    DaemonResponse, DaemonSnapshot, DatabaseConfigKey, Hello, IpcError, LSP_SESSION_FINISHED,
-    LspSession, ProcMacroServerKey, SharedWorldKey, SharedWorldLoadKey, Stop, WorkspaceSnapshot,
-    WorkspaceViewKey, read_json_line, write_json_line,
+    DaemonResponse, DaemonSnapshot, Hello, IpcError, LSP_SESSION_FINISHED, LspSession,
+    ProcMacroServerKey, Stop, WorkspaceLoadKey, WorkspaceSnapshot, WorkspaceViewKey,
+    read_json_line, write_json_line,
 };
 use crossbeam_channel::unbounded;
 use daemn::{Daemon, Listener, ReadHalf, Stream, User, WriteHalf};
@@ -222,17 +222,12 @@ impl ServiceState {
 
     fn snapshot(&self) -> DaemonSnapshot {
         let registry = shared_analyzer_registry();
-        let mut backend_sessions = registry
-            .backend_snapshots()
+        let (views, workspaces) = registry.backend_snapshots();
+        let mut backend_sessions = views
             .into_iter()
             .map(backend_snapshot_from_shared)
             .collect::<Vec<_>>();
         backend_sessions.sort_by(|a, b| a.key.cmp(&b.key));
-        let workspaces = backend_sessions
-            .iter()
-            .map(|backend| backend.workspace_loads.as_ref().map(Vec::len))
-            .sum();
-
         DaemonSnapshot {
             pid: self.pid,
             started_at_unix_seconds: self.started_at_unix_seconds,
@@ -388,23 +383,11 @@ fn workspace_snapshot_from_shared(
 
 fn backend_key_from_shared(key: ra_ap_rust_analyzer::SharedAnalyzerBackendKey) -> BackendKey {
     BackendKey {
-        shared_world: SharedWorldKey {
-            cargo: cargo_config_key_from_shared(key.shared_world.cargo),
-            database: database_config_key_from_shared(key.shared_world.database),
-            load: load_key_from_shared(key.shared_world.load),
-        },
+        load: load_key_from_shared(Arc::unwrap_or_clone(key.load)),
         workspace_view: WorkspaceViewKey {
             projects: key.workspace_view.projects,
             excluded_paths: key.workspace_view.excluded_paths,
         },
-    }
-}
-
-fn database_config_key_from_shared(
-    key: ra_ap_rust_analyzer::SharedAnalyzerDatabaseConfigKey,
-) -> DatabaseConfigKey {
-    DatabaseConfigKey {
-        expand_proc_attr_macros: key.expand_proc_attr_macros,
     }
 }
 
@@ -459,8 +442,10 @@ fn cargo_config_key_from_shared(
     }
 }
 
-fn load_key_from_shared(key: ra_ap_rust_analyzer::SharedAnalyzerLoadKey) -> SharedWorldLoadKey {
-    SharedWorldLoadKey {
+fn load_key_from_shared(key: ra_ap_rust_analyzer::SharedAnalyzerLoadKey) -> WorkspaceLoadKey {
+    WorkspaceLoadKey {
+        cargo: cargo_config_key_from_shared(key.cargo),
+        expand_proc_attr_macros: key.expand_proc_attr_macros,
         load_out_dirs_from_check: key.load_out_dirs_from_check,
         proc_macro_server: match key.proc_macro_server {
             ra_ap_rust_analyzer::SharedAnalyzerProcMacroServerKey::None => ProcMacroServerKey::None,

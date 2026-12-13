@@ -261,10 +261,10 @@ fn patch_root_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     source.select(root())?.add_use(
         "pub use shared_analyzer::{
     RUST_ANALYZER_VERSION,
-    SharedAnalyzerBackendKey, SharedAnalyzerCargoConfigKey, SharedAnalyzerDatabaseConfigKey,
+    SharedAnalyzerBackendKey, SharedAnalyzerCargoConfigKey,
     SharedAnalyzerBackendSnapshot, SharedAnalyzerLoadKey,
     SharedAnalyzerProcMacroServerKey, SharedAnalyzerRegistry,
-    SharedAnalyzerWorldKey, SharedAnalyzerViewKey, WorkspaceSummary,
+    SharedAnalyzerViewKey, WorkspaceSummary,
     run_shared_rust_analyzer_lsp_session, run_shared_rust_analyzer_lsp_session_with_config,
     shared_analyzer_registry,
 };",
