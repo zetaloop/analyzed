@@ -61,8 +61,13 @@ pub static RUST_ANALYZER_VERSION: LazyLock<String> =
 
 pub fn run_shared_rust_analyzer_lsp_session(
     connection: lsp_server::Connection,
+    environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 ) -> anyhow::Result<()> {
-    crate::session::run_session(connection, crate::session::IoThreads::External, None)
+    crate::session::run_session(
+        connection,
+        crate::session::IoThreads::External(project_model::Environment::new(environment)),
+        None,
+    )
 }
 
 pub fn run_shared_rust_analyzer_lsp_session_with_config(
@@ -553,6 +558,7 @@ fn cargo_config_key(config: &CargoConfig) -> SharedAnalyzerCargoConfigKey {
         wrap_rustc_in_build_scripts: _,
         extra_args: _,
         extra_env: _,
+        environment: _,
         target_dir_config: _,
         set_test: _,
         no_deps: _,

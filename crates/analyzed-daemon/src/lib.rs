@@ -114,7 +114,7 @@ pub fn connect_lsp_session(
 ) -> anyhow::Result<(BufReader<ReadHalf>, WriteHalf)> {
     let (reader, mut writer) = activate(log_file)?.split();
     let mut reader = BufReader::new(reader);
-    write_json_line(&mut writer, &DaemonRequest::Lsp)?;
+    write_json_line(&mut writer, &DaemonRequest::lsp())?;
     match read_json_line(&mut reader)? {
         DaemonResponse::Lsp(session) if session.accepted => Ok((reader, writer)),
         response => anyhow::bail!("unexpected daemon response: {response:?}"),
@@ -255,7 +255,7 @@ fn handle_client(stream: &Stream, state: &ServiceState, id: usize) -> analyzed_i
                 )),
             )?;
         }
-        DaemonRequest::Lsp => {
+        DaemonRequest::Lsp { environment } => {
             write_json_line(
                 &mut &*stream,
                 &DaemonResponse::Lsp(LspSession {
@@ -264,7 +264,7 @@ fn handle_client(stream: &Stream, state: &ServiceState, id: usize) -> analyzed_i
                 }),
             )?;
             state.client_sessions.fetch_add(1, Ordering::SeqCst);
-            let result = handle_lsp_session(reader, stream);
+            let result = handle_lsp_session(reader, stream, environment);
             state.client_sessions.fetch_sub(1, Ordering::SeqCst);
             result.map_err(|error| IpcError::Protocol(format!("lsp session failed: {error}")))?;
             (&*stream).write_all(&[LSP_SESSION_FINISHED])?;
@@ -280,7 +280,11 @@ fn handle_client(stream: &Stream, state: &ServiceState, id: usize) -> analyzed_i
     Ok(())
 }
 
-fn handle_lsp_session(mut reader: impl BufRead + Send, stream: &Stream) -> anyhow::Result<()> {
+fn handle_lsp_session(
+    mut reader: impl BufRead + Send,
+    stream: &Stream,
+    environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+) -> anyhow::Result<()> {
     let initialize = Message::read(&mut reader)?.ok_or_else(|| {
         anyhow::anyhow!("lsp client disconnected before sending initialize request")
     })?;
@@ -309,10 +313,13 @@ fn handle_lsp_session(mut reader: impl BufRead + Send, stream: &Stream) -> anyho
             }
             Ok(())
         });
-        let result = ra_ap_rust_analyzer::run_shared_rust_analyzer_lsp_session(Connection {
-            sender: writer_sender,
-            receiver: reader_receiver,
-        });
+        let result = ra_ap_rust_analyzer::run_shared_rust_analyzer_lsp_session(
+            Connection {
+                sender: writer_sender,
+                receiver: reader_receiver,
+            },
+            environment,
+        );
         if result.is_err() {
             let _ = stream.shutdown();
         }
@@ -419,6 +426,7 @@ fn cargo_config_key_from_shared(
         run_build_script_command,
         extra_args,
         extra_env,
+        environment: _,
         target_dir_config,
         set_test,
         no_deps,

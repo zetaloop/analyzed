@@ -259,6 +259,15 @@ fn patch_root_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_config_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(item("Config"))?
+        .add_field("pub(crate) environment: project_model::Environment")?;
+    source
+        .select(item("Config::new").record("Config"))?
+        .add_field("environment: Default::default()")?;
+    source
+        .select(item("Config::cargo").record("CargoConfig"))?
+        .add_field("environment: self.environment.clone()")?;
     for function in [
         "generate_package_json_config",
         "generate_config_documentation",
@@ -817,14 +826,17 @@ fn patch_session_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
             "pub(crate) fn discover_workspaces(config: &mut Config)",
             &["&mut config"],
         )?;
-    source.select(item("IoThreads"))?.add_variant("External")?;
+    source.select(item("run_session").call("Config::new"))?.wrap("{ let mut config = _; if let IoThreads::External(env) = &io_threads { config.environment = env.clone(); } config }")?;
+    source
+        .select(item("IoThreads"))?
+        .add_variant("External(project_model::Environment)")?;
     source
         .select(
             item("IoThreads::join")
                 .match_expr()
                 .has(arm("IoThreads::Stdio")),
         )?
-        .add_arm("IoThreads::External => Ok(())")?;
+        .add_arm("IoThreads::External(_) => Ok(())")?;
     Ok(())
 }
 

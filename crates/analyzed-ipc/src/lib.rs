@@ -1,5 +1,6 @@
 use std::{
     env,
+    ffi::OsString,
     io::{BufRead, Write},
 };
 
@@ -21,11 +22,13 @@ pub enum IpcError {
     Protocol(String),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 pub enum DaemonRequest {
     Hello,
-    Lsp,
+    Lsp {
+        environment: Vec<(OsString, OsString)>,
+    },
     Stop,
 }
 
@@ -39,7 +42,9 @@ impl DaemonRequest {
     }
 
     pub fn lsp() -> Self {
-        Self::Lsp
+        Self::Lsp {
+            environment: env::vars_os().collect(),
+        }
     }
 }
 
