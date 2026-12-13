@@ -226,6 +226,9 @@ fn tar_gz(server_path: &Path, dest_path: &Path) -> anyhow::Result<()> {
         Compression::best(),
     );
     let mut builder = tar::Builder::new(encoder);
+    builder.mode(tar::HeaderMode::Deterministic);
+    // BusyBox tar cannot extract GNU sparse entries.
+    builder.sparse(false);
     builder.append_path_with_name(server_path, "analyzed")?;
     builder.into_inner()?.finish()?.flush()?;
     Ok(())
