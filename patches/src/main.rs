@@ -63,6 +63,11 @@ fn main() -> Result<()> {
             "analyzed-ra-proc-macro-api" => proc_macro_api::patch(&mut sources)?,
             "analyzed-ra-base-db" => base_db::patch(&mut sources)?,
             "analyzed-ra-hir-def" | "analyzed-ra-hir-ide" => {
+                if *name == "analyzed-ra-hir-def" {
+                    sources.edit("src/nameres/collector.rs", |source| {
+                        source.select(item("export_proc_macro").call("enabled"))?.wrap("self.def_map.krate.data(self.db).proc_macro.as_deref().and_then(|library| library.as_ref().ok()).map_or_else(|| _, |library| library.attributes)")
+                    })?;
+                }
                 sources.edit("src/test_db.rs", |source| {
                     source
                         .select(r#override::root())?

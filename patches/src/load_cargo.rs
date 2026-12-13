@@ -8,6 +8,10 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_load_cargo_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source.select(root().import("ProcMacroKind"))?.remove()?;
+    source
+        .select(root())?
+        .add_use("pub use hir_expand::proc_macro::ProcMacroKind;")?;
     let folders = item("ProjectFolders::new");
     for binding in ["roots", "uncovered_ws_roots"] {
         source

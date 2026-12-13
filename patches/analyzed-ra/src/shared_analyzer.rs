@@ -480,6 +480,7 @@ fn shared_detached_file_key(file: &ManifestPath) -> String {
 
 #[derive(Debug)]
 struct SharedLoadConfig {
+    expand_proc_attr_macros: bool,
     cargo: CargoConfig,
     processes: usize,
     key: SharedAnalyzerLoadKey,
@@ -522,6 +523,7 @@ fn shared_load_config_from_config(
     ignored_proc_macros.sort();
 
     Ok(SharedLoadConfig {
+        expand_proc_attr_macros: config.expand_proc_attr_macros(),
         cargo: config.cargo(None),
         processes: config.proc_macro_num_processes(),
         key: SharedAnalyzerLoadKey {
@@ -2457,13 +2459,8 @@ struct SharedWorld {
 }
 
 impl SharedWorld {
-    fn new(config: &SharedAnalyzerDatabaseConfigKey) -> Self {
-        let mut host = AnalysisHost::with_database(unsafe { ide_db::RootDatabase::shared_host() });
-        hir::db::set_expand_proc_attr_macros(
-            host.raw_database_mut(),
-            config.expand_proc_attr_macros,
-        );
-
+    fn new() -> Self {
+        let host = AnalysisHost::with_database(unsafe { ide_db::RootDatabase::shared_host() });
         Self {
             build_scripts: Default::default(),
             watcher: OnceLock::new(),

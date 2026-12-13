@@ -1,4 +1,8 @@
-use std::hash::BuildHasherDefault;
+use std::{
+    hash::{BuildHasherDefault, Hash, Hasher},
+    panic::RefUnwindSafe,
+    sync::Weak,
+};
 
 use dashmap::DashMap;
 use rustc_hash::{FxHashSet, FxHasher};
@@ -11,7 +15,37 @@ use super::{
     ProcMacroLoadingError, SourceDatabase,
 };
 
-pub(super) type ProcMacroArtifact = Arc<Result<AbsPathBuf, ProcMacroLoadingError>>;
+pub(super) type ProcMacroArtifact = Arc<Result<ProcMacroLibrary, ProcMacroLoadingError>>;
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct ProcMacroLibrary {
+    pub path: AbsPathBuf,
+    pub attributes: bool,
+    pub disabled: Box<[Box<str>]>,
+    pub server: ProcMacroServer,
+}
+
+// Crate inputs can outlive the last session using a particular worker pool.
+#[derive(Debug)]
+pub struct ProcMacroServer(Weak<dyn Send + Sync + RefUnwindSafe>);
+
+impl ProcMacroServer {
+    pub fn new<T: Send + Sync + RefUnwindSafe + 'static>(client: &std::sync::Arc<T>) -> Self {
+        Self(std::sync::Arc::downgrade(client) as Weak<T>)
+    }
+}
+
+impl PartialEq for ProcMacroServer {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+impl Eq for ProcMacroServer {}
+impl Hash for ProcMacroServer {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_ptr().cast::<()>().hash(state);
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct CratesMap(

@@ -443,19 +443,36 @@ impl SharedWorld {
         let mut proc_macros = ProcMacrosBuilder::default();
         let mut workspace_crates = Vec::with_capacity(self.loaded_workspaces.len());
 
-        for input in self
-            .loaded_workspaces
-            .values()
-            .map(|workspace| &workspace.input)
-        {
+        for ws in self.loaded_workspaces.values() {
+            let input = &ws.input;
             let mut graph = input.crate_graph.clone();
+            let source = &input.proc_macro_source;
             for (id, result) in &input.proc_macros {
-                let artifact = match result {
-                    Ok(_) => input.proc_macro_source.paths[id]
-                        .clone()
-                        .map(|(_, path)| path),
-                    Err(error) => Err(error.clone()),
-                };
+                let artifact = result.as_ref().map_err(Clone::clone).map(|macros| {
+                    let client = source
+                        .client
+                        .as_ref()
+                        .and_then(|c| c.as_ref().ok())
+                        .expect("loaded macros have a server");
+                    let (_, path) = source.paths[id]
+                        .as_ref()
+                        .expect("loaded macros have a library");
+                    let attributes = ws.load.expand_proc_attr_macros
+                        || !macros
+                            .iter()
+                            .any(|it| it.kind == load_cargo::ProcMacroKind::Attr);
+                    let disabled = macros
+                        .iter()
+                        .filter(|it| it.disabled)
+                        .map(|it| it.name.as_str().into())
+                        .collect();
+                    ide_db::base_db::ProcMacroLibrary {
+                        path: path.clone(),
+                        attributes,
+                        disabled,
+                        server: ide_db::base_db::ProcMacroServer::new(client),
+                    }
+                });
                 graph.set_proc_macro(*id, Some(triomphe::Arc::new(artifact)));
             }
             let crate_id_map = crate_graph.extend(graph, &mut ProcMacroPaths::default());

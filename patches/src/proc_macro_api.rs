@@ -2,6 +2,7 @@ use r#override::{Result, Sources, item, root};
 
 pub(super) fn patch(sources: &mut Sources) -> Result<()> {
     sources.edit("src/pool.rs", |source| {
+        source.select(item("ProcMacroServerPool").field("workers"))?.set_visibility("pub(crate)")?;
         source.select(item("ProcMacroServerPool").field("workers"))?.set_type("Arc<std::sync::RwLock<Vec<Arc<ProcMacroServerProcess>>>>")?;
         source.select(item("ProcMacroServerPool::new").record("Self").field("workers"))?.set_value("Arc::new(std::sync::RwLock::new(workers.into_iter().map(Arc::new).collect()))")?;
         source.select(item("ProcMacroServerPool::pick_process").body())?.extract(
@@ -37,6 +38,9 @@ pub(super) fn patch(sources: &mut Sources) -> Result<()> {
             .forward("environment::get", &["cmd.get_envs()"])
     })?;
     sources.edit("src/client.rs", |source| {
+        source
+            .select(item("ProcMacro::eq"))?
+            .wrap("std::sync::Arc::ptr_eq(&self.pool.workers, &other.pool.workers) && _")?;
         source
             .select(item("ProcMacroClient::with_io_channels").call("ProcMacroServerProcess::run"))?
             .add_argument("|key| std::env::var_os(key)")?;

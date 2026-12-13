@@ -581,7 +581,7 @@ impl SharedAnalyzerRegistry {
         let entry = match state.worlds.entry(key.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let world = SharedWorld::new(&key.database);
+                let world = SharedWorld::new();
                 entry.insert(SharedAnalyzerWorldEntry {
                     client_sessions: 0,
                     world: Arc::new(Mutex::new(world)),

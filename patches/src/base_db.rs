@@ -7,6 +7,9 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     sources.edit("src/lib.rs", |source| {
         source.select(root().import("UniqueCrateData"))?.remove()?;
         source
+            .select(root())?
+            .add_use("pub use input::{ProcMacroLibrary, ProcMacroServer};")?;
+        source
             .select(item("SourceDatabase"))?
             .add_bound("CrateVisibility")?;
         source
@@ -114,6 +117,6 @@ fn patch_input(source: &mut Source) -> Result<(), Box<dyn Error>> {
         .mount_module("mod variants", "variants.rs")?;
     source
         .select(root())?
-        .add_use("pub use variants::CratesMap;")?;
+        .add_use("pub use variants::{CratesMap, ProcMacroLibrary, ProcMacroServer};")?;
     Ok(())
 }
