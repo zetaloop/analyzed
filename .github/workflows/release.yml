@@ -28,7 +28,7 @@ jobs:
     needs: matrix
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -105,24 +105,9 @@ jobs:
     strategy:
       matrix: ${{ fromJson(needs.matrix.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    container: ${{ matrix.container }}
     env:
-      ANALYZED_TARGET: ${{ matrix.target }}
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TRAINING_DIR: ${{ matrix.target != 'arm-unknown-linux-gnueabihf' && 'pgo-training' || '' }}
     steps:
-      - name: Install dependencies (alpine)
-        if: matrix.container == 'rust:alpine'
-        run: apk add --no-cache git clang lld make musl-dev
-
-      - name: Install target dependencies
-        if: matrix.target == 'arm-unknown-linux-gnueabihf'
-        run: |
-          sed -i -e 's/deb.debian.org/archive.debian.org/g' -e 's/security.debian.org/archive.debian.org/g' -e '/buster-updates/d' /etc/apt/sources.list
-          apt-get update
-          apt-get dist-upgrade -y
-          apt-get install -y curl gcc gcc-8-arm-linux-gnueabihf make
-          echo "CC=arm-linux-gnueabihf-gcc-8" >> "$GITHUB_ENV"
-
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -132,45 +117,25 @@ jobs:
           path: patches/target
       - run: tar -xzf patches/target/crates.tar.gz -C patches/target
 
-      - name: Install rustup (manylinux)
-        if: matrix.container && matrix.container != 'rust:alpine'
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      - name: Install Rust toolchain
-        if: matrix.container != 'rust:alpine'
-        run: |
-          rustup update --no-self-update stable
-          rustup component add rust-src ${{ matrix.pgo && 'llvm-tools' || '' }}
-          rustup target add ${{ matrix.target }}
-
-      - name: Install cargo-pgo
-        if: matrix.pgo
-        run: cargo install --locked cargo-pgo@0.3.0
-
       - name: Checkout PGO training crate
-        if: matrix.pgo
+        if: env.TRAINING_DIR != ''
         uses: actions/checkout@v7
         with:
           repository: ${{ env.PGO_TRAINING_REPO }}
           ref: ${{ env.PGO_TRAINING_REF }}
-          path: pgo-training
+          path: ${{ env.TRAINING_DIR }}
 
       - name: Dist
-        run: cargo --config patches/local.toml xtask dist ${{ matrix.pgo && '--training-dir pgo-training' || '' }}
-
-      - name: Smoke test (analysis-stats on the repository)
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: |
-          cat patches/local.toml >> .cargo/config.toml
-          target/${{ matrix.target }}/release/analyzed analysis-stats . -q
-
-      - name: Smoke test (analysis-stats on rust std)
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
         env:
-          RUSTC_BOOTSTRAP: 1
-        run: target/${{ matrix.target }}/release/analyzed analysis-stats --with-deps --no-sysroot --no-test "$(rustc --print sysroot)/lib/rustlib/src/rust/library/std" -q
+          IMAGE: ${{ matrix.container }}
+        run: |
+          build=(sh xtask/ci.sh "${{ matrix.target }}" "$TRAINING_DIR")
+          if [[ -n "$IMAGE" ]]; then
+            docker run --rm -v "$GITHUB_WORKSPACE:/workspace" -w /workspace -e CARGO_INCREMENTAL -e CARGO_NET_RETRY -e RUSTUP_MAX_RETRIES "$IMAGE" "${build[@]}"
+          else
+            "${build[@]}"
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7

@@ -1,5 +1,4 @@
 use std::{
-    env,
     fs::{self, File},
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
@@ -11,14 +10,12 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 use xshell::{Shell, cmd};
 use zip::{DateTime, ZipWriter, write::SimpleFileOptions};
 
-// The release facts below follow the upstream release configuration.
 struct TargetSpec {
     triple: &'static str,
     runner: &'static str,
     container: Option<&'static str>,
     features: &'static [&'static str],
     rustflags: &'static [&'static str],
-    pgo: bool,
 }
 
 const TARGETS: &[TargetSpec] = &[
@@ -28,7 +25,6 @@ const TARGETS: &[TargetSpec] = &[
         container: None,
         features: &["mimalloc"],
         rustflags: &["-Ctarget-feature=+crt-static"],
-        pgo: true,
     },
     TargetSpec {
         triple: "i686-pc-windows-msvc",
@@ -36,7 +32,6 @@ const TARGETS: &[TargetSpec] = &[
         container: None,
         features: &["mimalloc"],
         rustflags: &["-Ctarget-feature=+crt-static"],
-        pgo: true,
     },
     TargetSpec {
         triple: "aarch64-pc-windows-msvc",
@@ -44,7 +39,6 @@ const TARGETS: &[TargetSpec] = &[
         container: None,
         features: &["mimalloc"],
         rustflags: &["-Ctarget-feature=+crt-static"],
-        pgo: true,
     },
     TargetSpec {
         triple: "x86_64-unknown-linux-gnu",
@@ -52,15 +46,13 @@ const TARGETS: &[TargetSpec] = &[
         container: Some("quay.io/pypa/manylinux_2_28_x86_64"),
         features: &["jemalloc"],
         rustflags: &[],
-        pgo: true,
     },
     TargetSpec {
         triple: "aarch64-unknown-linux-gnu",
-        runner: "ubuntu-24.04-arm",
+        runner: "ubuntu-26.04-arm",
         container: Some("quay.io/pypa/manylinux_2_28_aarch64"),
         features: &["jemalloc"],
         rustflags: &[],
-        pgo: true,
     },
     TargetSpec {
         triple: "arm-unknown-linux-gnueabihf",
@@ -68,23 +60,20 @@ const TARGETS: &[TargetSpec] = &[
         container: Some("debian:10"),
         features: &["jemalloc"],
         rustflags: &[],
-        pgo: false,
     },
     TargetSpec {
         triple: "x86_64-apple-darwin",
-        runner: "macos-15",
+        runner: "macos-26-intel",
         container: None,
         features: &[],
         rustflags: &[],
-        pgo: true,
     },
     TargetSpec {
         triple: "aarch64-apple-darwin",
-        runner: "macos-15",
+        runner: "macos-latest",
         container: None,
         features: &[],
         rustflags: &[],
-        pgo: true,
     },
     TargetSpec {
         triple: "x86_64-unknown-linux-musl",
@@ -93,12 +82,22 @@ const TARGETS: &[TargetSpec] = &[
         features: &["jemalloc"],
         // the dynamic musl link needs lld under the alpine clang toolchain
         rustflags: &["-Clink-arg=-fuse-ld=lld", "-Ctarget-feature=-crt-static"],
-        pgo: false,
+    },
+    TargetSpec {
+        triple: "aarch64-unknown-linux-musl",
+        runner: "ubuntu-26.04-arm",
+        container: Some("rust:alpine"),
+        features: &["jemalloc"],
+        rustflags: &["-Clink-arg=-fuse-ld=lld", "-Ctarget-feature=-crt-static"],
     },
 ];
 
-pub(crate) fn run(sh: &Shell, training_dir: Option<PathBuf>) -> anyhow::Result<()> {
-    let target = Target::detect(sh)?;
+pub(crate) fn run(
+    sh: &Shell,
+    triple: Option<String>,
+    training_dir: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    let target = Target::detect(sh, triple)?;
     let dist = project_root().join("dist");
     sh.create_dir(&dist)?;
 
@@ -122,7 +121,6 @@ pub(crate) fn matrix() {
                 "target": spec.triple,
                 "os": spec.runner,
                 "container": spec.container,
-                "pgo": spec.pgo,
             })
         })
         .collect();
@@ -229,12 +227,12 @@ struct Target {
 }
 
 impl Target {
-    fn detect(sh: &Shell) -> anyhow::Result<Self> {
-        let triple = match env::var("ANALYZED_TARGET") {
-            Ok(triple) => triple,
-            Err(_) => cmd!(sh, "rustc --print=host-tuple")
+    fn detect(sh: &Shell, triple: Option<String>) -> anyhow::Result<Self> {
+        let triple = match triple {
+            Some(triple) => triple,
+            None => cmd!(sh, "rustc --print=host-tuple")
                 .read()
-                .context("cannot detect the host target; set ANALYZED_TARGET")?,
+                .context("cannot detect the host target; pass --target")?,
         };
         let spec = TARGETS
             .iter()

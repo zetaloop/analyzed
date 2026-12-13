@@ -16,6 +16,9 @@ struct Cli {
 enum Command {
     /// Build and package the release artifact for one target into dist/
     Dist {
+        /// Target triple (defaults to the host)
+        #[arg(long)]
+        target: Option<String>,
         /// Train with profile-guided optimization on this Cargo project
         #[arg(long, value_name = "DIR")]
         training_dir: Option<PathBuf>,
@@ -28,7 +31,10 @@ fn main() -> anyhow::Result<()> {
     let sh = Shell::new()?;
     sh.change_dir(dist::project_root());
     match Cli::parse().command {
-        Command::Dist { training_dir } => dist::run(&sh, training_dir),
+        Command::Dist {
+            target,
+            training_dir,
+        } => dist::run(&sh, target, training_dir),
         Command::Matrix => {
             dist::matrix();
             Ok(())
