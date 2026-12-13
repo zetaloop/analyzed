@@ -184,13 +184,10 @@ impl Disk {
         }
         if !changes.is_empty() {
             let _writer = access.write(world, owner);
-            if world
+            world
                 .lock()
                 .unwrap()
-                .apply_base_file_changes(workspaces, changes)?
-            {
-                ide_db::gc::changed();
-            }
+                .apply_base_file_changes(workspaces, changes)?;
         }
         subscriptions.lock().unwrap().broadcast(&events);
         Ok(())

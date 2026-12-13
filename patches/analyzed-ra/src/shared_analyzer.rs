@@ -651,7 +651,6 @@ struct SharedAnalyzerRuntimeSession {
     active: AtomicBool,
     processes: std::sync::atomic::AtomicUsize,
 
-    input_generation: Arc<AtomicU64>,
     view_generation: Arc<AtomicU64>,
     overlay_generation: AtomicU64,
     config_generation_seen: AtomicU64,
@@ -660,7 +659,6 @@ struct SharedAnalyzerRuntimeSession {
     workspace_indexes: Vec<usize>,
     excluded_paths: Vec<String>,
     file_mappings: Mutex<SharedFileMappings>,
-    analysis_cache: Mutex<SharedAnalysisCache>,
     registry_lease: SharedAnalyzerRegistryLease,
     reload: Mutex<Option<Arc<SharedAnalyzerReload>>>,
     next_reload: Mutex<Option<Arc<SharedAnalyzerReload>>>,
@@ -737,17 +735,6 @@ impl SharedAnalyzerSnapshotToken {
         let _read = self.session.access.read(self.session.id, false);
         self.replayable()
     }
-}
-
-// The crate view and session mappings only move when the world's
-// inputs move. Recomputing them on every snapshot walks every crate in the
-// merged world and re-verifies it against the current salsa revision, which
-// under cross-session write traffic turns each snapshot into seconds of
-// revalidation and starves the session's main loop.
-#[derive(Default)]
-struct SharedAnalysisCache {
-    generation: Option<u64>,
-    view: Arc<ide_db::base_db::CrateView>,
 }
 
 impl SharedAnalyzerRuntimeSession {
@@ -870,7 +857,7 @@ impl SharedAnalyzerRuntime {
         let view_generation = Arc::new(AtomicU64::default());
         let workspace_indexes = view.workspace_indexes().collect::<Vec<_>>();
         let excluded_paths = view.excluded_paths().to_vec();
-        let (id, input_generation, access, workspace_updates, workspace_update_pending) = world
+        let (id, access, workspace_updates, workspace_update_pending) = world
             .lock()
             .expect("shared world mutex poisoned")
             .register_session(view, Arc::clone(&view_generation));
@@ -883,7 +870,6 @@ impl SharedAnalyzerRuntime {
             id,
             active: AtomicBool::new(true),
 
-            input_generation,
             view_generation,
             overlay_generation: AtomicU64::new(0),
             config_generation_seen: AtomicU64::new(u64::MAX),
@@ -892,7 +878,6 @@ impl SharedAnalyzerRuntime {
             workspace_indexes,
             excluded_paths,
             file_mappings: Mutex::new(SharedFileMappings::default()),
-            analysis_cache: Mutex::new(SharedAnalysisCache::default()),
             registry_lease: SharedAnalyzerRegistryLease { registry, key },
             reload: Mutex::new(reload),
             next_reload: Mutex::new(None),
@@ -1593,12 +1578,7 @@ impl SharedAnalyzerRuntime {
                 self.session.world.lock().map_err(|error| {
                     anyhow::format_err!("shared world mutex is poisoned: {error}")
                 })?;
-            let generation = world.input_generation.load(Ordering::SeqCst);
-            let result = world.commit_proc_macro_load(response);
-            if world.input_generation.load(Ordering::SeqCst) != generation {
-                ide_db::gc::changed();
-            }
-            result
+            world.commit_proc_macro_load(response)
         })
         .map(|result| result.unwrap_or(false))
     }
@@ -1654,12 +1634,7 @@ impl SharedAnalyzerRuntime {
                 self.session.world.lock().map_err(|error| {
                     anyhow::format_err!("shared world mutex is poisoned: {error}")
                 })?;
-            let generation = world.input_generation.load(Ordering::SeqCst);
-            let result = world.commit_build_data(&mut prepared);
-            if world.input_generation.load(Ordering::SeqCst) != generation {
-                ide_db::gc::changed();
-            }
-            result
+            world.commit_build_data(&mut prepared)
         })?
         else {
             return Ok(false);
@@ -1716,22 +1691,15 @@ impl SharedAnalyzerRuntime {
     }
 
     fn crate_view(&self, world: &SharedWorld) -> Arc<ide_db::base_db::CrateView> {
-        let generation = self.session.input_generation.load(Ordering::SeqCst);
-        let mut cache = self
-            .session
-            .analysis_cache
-            .lock()
-            .expect("shared analyzer analysis cache mutex poisoned");
-        if cache.generation != Some(generation) {
-            cache.view = Arc::new(world.session_crate_view(
-                self.session_id(),
+        let overlay = &world.session_overlays[&self.session_id()];
+        Arc::clone(overlay.view.get_or_init(|| {
+            self.refresh_session_cache(world);
+            Arc::new(world.session_crate_view(
+                overlay,
                 self.workspace_indexes(),
                 &self.session.excluded_paths,
-            ));
-            self.refresh_session_cache(world);
-            cache.generation = Some(generation);
-        }
-        Arc::clone(&cache.view)
+            ))
+        }))
     }
 
     pub(crate) fn analysis(&self) -> Analysis {
@@ -2520,7 +2488,6 @@ struct SharedWorld {
     session_overlays: BTreeMap<u64, ActiveSessionOverlay>,
     free_overlay_files: BTreeMap<String, Vec<FileId>>,
     workspace_updates: BTreeMap<u64, WorkspaceUpdate>,
-    input_generation: Arc<AtomicU64>,
     workspace_generation: u64,
     applied_source_roots: Vec<SourceRoot>,
     applied_local_roots: rustc_hash::FxHashSet<SourceRootId>,
@@ -2555,7 +2522,6 @@ impl SharedWorld {
             session_overlays: BTreeMap::new(),
             free_overlay_files: BTreeMap::new(),
             workspace_updates: BTreeMap::new(),
-            input_generation: Arc::new(AtomicU64::new(0)),
             workspace_generation: 0,
             applied_source_roots: Vec::new(),
             applied_local_roots: rustc_hash::FxHashSet::default(),
@@ -2572,7 +2538,6 @@ impl SharedWorld {
         generation: Arc<AtomicU64>,
     ) -> (
         u64,
-        Arc<AtomicU64>,
         Arc<SharedWorldAccess>,
         crossbeam_channel::Receiver<()>,
         Arc<AtomicBool>,
@@ -2594,13 +2559,7 @@ impl SharedWorld {
                 sender,
             },
         );
-        (
-            id,
-            Arc::clone(&self.input_generation),
-            self.access(),
-            receiver,
-            pending,
-        )
+        (id, self.access(), receiver, pending)
     }
 
     fn notify_workspace_updates(&self, session_id: u64, workspace_indexes: &[usize]) {
@@ -2730,21 +2689,18 @@ impl SharedWorld {
 
     fn session_crate_view(
         &self,
-        session_id: u64,
+        overlay: &ActiveSessionOverlay,
         workspaces: &[usize],
         excluded_paths: &[String],
     ) -> ide_db::base_db::CrateView {
         let db = self.host.raw_database();
-        let overlay = self.session_overlays.get(&session_id);
         let mut visible = self
             .loaded_workspaces_in(workspaces)
             .flat_map(|ws| ws.crates.keys().copied())
             .filter(|krate| !self.file_is_excluded(krate.data(db).root_file_id, excluded_paths))
             .collect::<rustc_hash::FxHashSet<_>>();
-        if let Some(overlay) = overlay {
-            visible.retain(|krate| !overlay.crates.contains_key(krate));
-            visible.extend(overlay.visible_crates.iter().copied());
-        }
+        visible.retain(|krate| !overlay.crates.contains_key(krate));
+        visible.extend(overlay.visible_crates.iter().copied());
         ide_db::base_db::CrateView::new(db, &visible)
     }
 

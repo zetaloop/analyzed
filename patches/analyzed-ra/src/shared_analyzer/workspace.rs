@@ -333,12 +333,15 @@ impl SharedWorld {
         Ok(true)
     }
 
-    pub(super) fn inputs_changed(&self, affected: impl Fn(&WorkspaceUpdate) -> bool) {
-        self.input_generation.fetch_add(1, Ordering::SeqCst);
+    fn inputs_changed(&mut self, affected: impl Fn(&Self, &WorkspaceUpdate) -> bool) {
+        ide_db::gc::changed();
+        for overlay in self.session_overlays.values_mut() {
+            overlay.view.take();
+        }
         for view in self
             .workspace_updates
             .values()
-            .filter(|view| affected(view))
+            .filter(|view| affected(self, view))
         {
             view.generation.fetch_add(1, Ordering::SeqCst);
             _ = view.sender.try_send(());
@@ -689,13 +692,13 @@ impl SharedWorld {
         }
         self.refresh_base_inputs();
         self.recone_session_overlays()?;
-        self.inputs_changed(|view| {
+        self.inputs_changed(|world, view| {
             view.workspace_indexes.iter().any(|i| {
                 parents_changed.contains(i)
                     || dirty.get(i).is_some_and(|files| {
                         files
                             .iter()
-                            .any(|&id| !self.file_is_excluded(id, &view.excluded_paths))
+                            .any(|&id| !world.file_is_excluded(id, &view.excluded_paths))
                     })
             })
         });
@@ -737,7 +740,7 @@ impl SharedWorld {
         &mut self,
         workspaces: &[usize],
         files: Vec<(VfsPath, SharedBaseFileChange)>,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<()> {
         let revision = self.host.raw_database().nonce_and_revision().1;
         let mut change = ChangeWithProcMacros::default();
         let mut applied = false;
@@ -819,13 +822,13 @@ impl SharedWorld {
             {
                 self.recone_session_overlays()?;
             }
-            self.inputs_changed(|view| {
+            self.inputs_changed(|_, view| {
                 view.workspace_indexes
                     .iter()
                     .any(|index| changed_workspaces.contains(index))
             });
         }
-        Ok(changed)
+        Ok(())
     }
 
     pub(super) fn apply_source_roots(&mut self, roots: Vec<SourceRoot>) {

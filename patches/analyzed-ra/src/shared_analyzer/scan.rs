@@ -156,7 +156,6 @@ impl<'a> Scan<'a> {
             committed,
         } = world.scans.active.remove(&self.id).unwrap();
         reread.retain(|p, _| !confirmed.contains(p));
-        let revision = world.input_generation.load(Ordering::SeqCst);
         let mut rebuild = BTreeSet::new();
         if !reread.is_empty() {
             for (path, file) in &reread {
@@ -218,9 +217,6 @@ impl<'a> Scan<'a> {
         for scan in world.scans.active.values_mut() {
             scan.committed
                 .extend(indexes.iter().copied().zip(scopes.iter().cloned()));
-        }
-        if world.input_generation.load(Ordering::SeqCst) != revision {
-            ide_db::gc::changed();
         }
         Ok(indexes)
     }

@@ -17,6 +17,7 @@ pub(super) struct ActiveSessionOverlay {
     pub(super) layer: FileLayer,
     pub(super) crates: BTreeMap<ide::Crate, FileId>,
     pub(super) visible_crates: rustc_hash::FxHashSet<ide::Crate>,
+    pub(super) view: OnceLock<Arc<ide_db::base_db::CrateView>>,
 }
 
 struct OverlayGraph {
@@ -144,11 +145,6 @@ impl SharedAnalyzerRuntime {
                 .overlay_generation
                 .fetch_add(1, Ordering::SeqCst);
             ide_db::gc::changed();
-            self.session
-                .analysis_cache
-                .lock()
-                .expect("shared analyzer analysis cache mutex poisoned")
-                .generation = None;
         }
         self.refresh_session_cache(&world);
         Ok(sync)
@@ -526,7 +522,11 @@ impl SharedWorld {
         }
         let ids = self.apply_crate_graph(change);
         for overlay in self.session_overlays.values_mut() {
-            overlay.visible_crates.clear();
+            // Inserting or removing an earlier overlay can shift this view's source root IDs.
+            if !overlay.visible_crates.is_empty() {
+                overlay.view.take();
+                overlay.visible_crates.clear();
+            }
         }
         for ((session, _), builder) in graph.overlays {
             self.session_overlays
