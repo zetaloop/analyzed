@@ -469,7 +469,6 @@ impl GlobalState {
             match self.shared.update_build_data(
                 workspaces,
                 build_scripts,
-                self.build_data_generation,
                 self.build_data_operation
                     .as_ref()
                     .expect("shared build-data response has an operation"),
@@ -535,7 +534,6 @@ impl GlobalState {
                 self.shared.update_rebuild_build_data(
                     workspaces,
                     build_scripts,
-                    self.build_data_generation,
                     self.build_data_operation
                         .as_ref()
                         .expect("shared build-data response has an operation"),
@@ -678,7 +676,6 @@ impl GlobalState {
         }
         self.build_data_operation = Some(self.shared.operation_token());
         self.build_data_reload = self.reload_pending;
-        self.build_data_generation = self.shared.workspace_generation();
         if self.rebuild_proc_macros {
             self.rebuild_proc_macros = false;
             self.proc_macro_rebuild_id += 1;
@@ -832,10 +829,7 @@ impl GlobalState {
         }
         self.proc_macro_operation = Some(self.shared.operation_token());
         let Some(request) = self.shared.proc_macro_load_request() else {
-            let response = crate::shared_analyzer::SharedProcMacroLoadResponse {
-                generation: self.shared.workspace_generation(),
-                workspaces: Vec::new(),
-            };
+            let response = Default::default();
             let sender = &self.task_pool.handle.sender;
             sender
                 .send(Task::LoadProcMacros(ProcMacroProgress::Begin))

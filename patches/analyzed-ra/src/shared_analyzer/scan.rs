@@ -337,7 +337,7 @@ impl LoadedWorkspace {
             .input
             .proc_macros
             .iter()
-            .filter_map(|(id, result)| Some((self.input.proc_macro_paths.get(id)?, result)))
+            .filter_map(|(id, result)| Some((self.input.proc_macro_source.paths.get(id)?, result)))
             .collect();
         let mut ready = true;
         for (id, result) in &mut macros {
@@ -351,6 +351,6 @@ impl LoadedWorkspace {
         self.input.proc_macros = macros;
         self.input.proc_macros_loaded = ready;
         self.input.crate_graph = graph;
-        self.input.proc_macro_paths = paths;
+        Arc::make_mut(&mut self.input.proc_macro_source).paths = paths;
     }
 }

@@ -584,7 +584,7 @@ type Workspaces = indexmap::IndexMap<WorkspaceId, LoadedWorkspace, rustc_hash::F
 
 // A weak reference identifies one load even if the same manifest is reopened.
 #[derive(Clone, Debug)]
-pub(crate) struct WorkspaceId(Weak<Workspace>);
+struct WorkspaceId(Weak<Workspace>);
 
 impl WorkspaceId {
     fn new(workspace: &Arc<Workspace>) -> Self {
@@ -1467,7 +1467,15 @@ impl SharedAnalyzerRuntime {
             .expect("shared world mutex poisoned");
         let clients = world
             .loaded_workspaces_in(self.workspace_ids())
-            .filter_map(|ws| ws.proc_macro_client.as_ref()?.as_ref().ok().map(|(_, c)| c))
+            .filter_map(|ws| {
+                ws.input
+                    .proc_macro_source
+                    .client
+                    .as_ref()?
+                    .as_ref()
+                    .ok()
+                    .map(|(_, c)| c)
+            })
             .collect::<Vec<_>>();
         let n = self.session.processes.load(Ordering::Relaxed);
         let mut pools = POOLS.lock().unwrap();
@@ -1497,19 +1505,12 @@ impl SharedAnalyzerRuntime {
         &self,
         workspaces: &[ProjectWorkspace],
         build_scripts: &[anyhow::Result<WorkspaceBuildScripts>],
-        expected_generation: u64,
         operation: &SharedAnalyzerOperationToken,
     ) -> anyhow::Result<bool> {
         let scope = self
             .reload_keys()
             .map_or(BuildDataScope::Normal, BuildDataScope::Reload);
-        self.apply_build_data(
-            workspaces,
-            build_scripts,
-            expected_generation,
-            operation,
-            scope,
-        )
+        self.apply_build_data(workspaces, build_scripts, operation, scope)
     }
 
     pub(crate) fn reload_active(&self) -> bool {
@@ -1519,14 +1520,6 @@ impl SharedAnalyzerRuntime {
             .expect("shared reload mutex poisoned")
             .as_ref()
             .is_some_and(|reload| reload.turn_ready() && !reload.finished())
-    }
-
-    pub(crate) fn workspace_generation(&self) -> u64 {
-        self.session
-            .world
-            .lock()
-            .expect("shared world mutex poisoned")
-            .workspace_generation()
     }
 
     pub(crate) fn build_data_pending(&self) -> bool {
@@ -1597,13 +1590,11 @@ impl SharedAnalyzerRuntime {
         &self,
         workspaces: &[ProjectWorkspace],
         build_scripts: &[anyhow::Result<WorkspaceBuildScripts>],
-        expected_generation: u64,
         operation: &SharedAnalyzerOperationToken,
     ) -> anyhow::Result<bool> {
         self.apply_build_data(
             workspaces,
             build_scripts,
-            expected_generation,
             operation,
             BuildDataScope::Rebuild,
         )
@@ -1613,7 +1604,6 @@ impl SharedAnalyzerRuntime {
         &self,
         workspaces: &[ProjectWorkspace],
         build_scripts: &[anyhow::Result<WorkspaceBuildScripts>],
-        expected_generation: u64,
         operation: &SharedAnalyzerOperationToken,
         scope: BuildDataScope,
     ) -> anyhow::Result<bool> {
@@ -1631,7 +1621,6 @@ impl SharedAnalyzerRuntime {
                 workspaces,
                 build_scripts,
                 config,
-                expected_generation,
                 scope,
             )?;
         let Some(snapshot) = snapshot else {
@@ -2062,7 +2051,7 @@ struct WorkspaceUpdate {
 struct LoadedWorkspaceInput {
     source_root_config: SourceRootConfig,
     crate_graph: CrateGraphBuilder,
-    proc_macro_paths: ProcMacroPaths,
+    proc_macro_source: Arc<ProcMacroSource>,
     proc_macros: Vec<ProcMacroLoad>,
     proc_macros_loaded: bool,
     build_data_loaded: bool,
@@ -2207,7 +2196,6 @@ struct LoadedWorkspace {
     _vfs: Arc<LoadedWorkspaceFiles>,
     line_endings: Arc<BTreeMap<FileId, LineEndings>>,
     source_root_parent_map: FxHashMap<SourceRootId, SourceRootId>,
-    proc_macro_client: Option<Result<SharedProcMacroClient, ProcMacroLoadingError>>,
 }
 
 impl LoadedWorkspace {
@@ -2252,7 +2240,6 @@ struct BuildDataWorkspace {
 }
 
 struct BuildDataSnapshot {
-    generation: u64,
     workspaces: Vec<BuildDataWorkspace>,
     operation_keys: Option<(bool, Vec<ProcMacroSpawnKey>)>,
 }
@@ -2271,7 +2258,6 @@ struct PreparedBuildDataWorkspace {
 }
 
 struct PreparedBuildData {
-    generation: u64,
     workspaces: Vec<PreparedBuildDataWorkspace>,
     operation_keys: Option<(bool, Vec<ProcMacroSpawnKey>)>,
 }
@@ -2282,21 +2268,30 @@ enum BuildDataScope {
     Rebuild,
 }
 
-#[derive(Debug)]
-pub(crate) struct SharedProcMacroLoadResponse {
-    pub(crate) generation: u64,
-    pub(crate) workspaces: Vec<(WorkspaceId, Vec<ProcMacroLoad>)>,
-}
-
-struct SharedProcMacroWorkspace {
-    index: WorkspaceId,
-    client: Option<Result<ProcMacroClient, ProcMacroLoadingError>>,
+#[derive(Debug, Clone)]
+struct ProcMacroSource {
+    client: Option<Result<SharedProcMacroClient, ProcMacroLoadingError>>,
     paths: ProcMacroPaths,
 }
 
+impl ProcMacroSource {
+    fn server(&self) -> Option<Result<ProcMacroClient, ProcMacroLoadingError>> {
+        self.client.as_ref().map(|client| {
+            client
+                .as_ref()
+                .map(|(_, c)| c.as_ref().clone())
+                .map_err(Clone::clone)
+        })
+    }
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct SharedProcMacroLoadResponse {
+    workspaces: Vec<(WorkspaceId, Arc<ProcMacroSource>, Vec<ProcMacroLoad>)>,
+}
+
 pub(crate) struct SharedProcMacroLoadRequest {
-    generation: u64,
-    workspaces: Vec<SharedProcMacroWorkspace>,
+    workspaces: Vec<(WorkspaceId, Arc<ProcMacroSource>)>,
     ignored_proc_macros: Vec<(Box<str>, Vec<Box<str>>)>,
 }
 
@@ -2305,21 +2300,18 @@ impl SharedProcMacroLoadRequest {
         let workspaces = self
             .workspaces
             .into_iter()
-            .map(|workspace| {
+            .map(|(id, source)| {
                 let proc_macros = collect_proc_macros(
-                    &workspace.client,
-                    workspace.paths,
+                    &source.server(),
+                    source.paths.clone(),
                     &self.ignored_proc_macros,
                     ProcMacroLoadState::Ready,
                     &|path| progress(path.to_string()),
                 );
-                (workspace.index, proc_macros)
+                (id, source, proc_macros)
             })
             .collect();
-        SharedProcMacroLoadResponse {
-            generation: self.generation,
-            workspaces,
-        }
+        SharedProcMacroLoadResponse { workspaces }
     }
 }
 
@@ -2400,7 +2392,6 @@ impl BuildDataSnapshot {
             })
             .collect();
         PreparedBuildData {
-            generation: self.generation,
             workspaces,
             operation_keys: self.operation_keys,
         }
@@ -2497,7 +2488,6 @@ struct SharedWorld {
     session_overlays: BTreeMap<u64, ActiveSessionOverlay>,
     free_overlay_files: BTreeMap<String, Vec<FileId>>,
     workspace_updates: BTreeMap<u64, WorkspaceUpdate>,
-    workspace_generation: u64,
     applied_source_roots: Vec<SourceRoot>,
     applied_local_roots: rustc_hash::FxHashSet<SourceRootId>,
     applied_library_roots: rustc_hash::FxHashSet<SourceRootId>,
@@ -2529,7 +2519,6 @@ impl SharedWorld {
             session_overlays: BTreeMap::new(),
             free_overlay_files: BTreeMap::new(),
             workspace_updates: BTreeMap::new(),
-            workspace_generation: 0,
             applied_source_roots: Vec::new(),
             applied_local_roots: rustc_hash::FxHashSet::default(),
             applied_library_roots: rustc_hash::FxHashSet::default(),

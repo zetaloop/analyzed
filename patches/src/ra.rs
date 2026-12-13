@@ -409,7 +409,6 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
             "build_data_rebuild_id: None",
         ),
         ("build_data_reload: bool", "build_data_reload: false"),
-        ("build_data_generation: u64", "build_data_generation: 0"),
         (
             "build_data_operation: Option<crate::shared_analyzer::SharedAnalyzerOperationToken>",
             "build_data_operation: None",
