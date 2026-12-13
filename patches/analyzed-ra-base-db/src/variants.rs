@@ -3,8 +3,15 @@ use std::hash::BuildHasherDefault;
 use dashmap::DashMap;
 use rustc_hash::{FxHashSet, FxHasher};
 use smallvec::SmallVec;
+use triomphe::Arc;
+use vfs::AbsPathBuf;
 
-use super::{BuiltCrateData, Crate, CrateBuilder, CrateGraphBuilder, FileId, SourceDatabase};
+use super::{
+    BuiltCrateData, Crate, CrateBuilder, CrateBuilderId, CrateGraphBuilder, FileId,
+    ProcMacroLoadingError, SourceDatabase,
+};
+
+pub(super) type ProcMacroArtifact = Arc<Result<AbsPathBuf, ProcMacroLoadingError>>;
 
 #[derive(Debug, Default)]
 pub struct CratesMap(
@@ -18,6 +25,10 @@ pub(super) enum Slot {
 }
 
 impl CrateGraphBuilder {
+    pub fn set_proc_macro(&mut self, id: CrateBuilderId, artifact: Option<ProcMacroArtifact>) {
+        self.arena[id].basic.proc_macro = artifact;
+    }
+
     pub(super) fn duplicate_roots(&self) -> FxHashSet<FileId> {
         let mut seen = FxHashSet::default();
         self.iter()

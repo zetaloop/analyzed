@@ -4,6 +4,11 @@ use std::error::Error;
 
 pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
     sources.edit("src/lib.rs", patch_ide_source)?;
+    sources.edit("src/status.rs", |source| {
+        source
+            .select(item("status").pattern("BuiltCrateData"))?
+            .add_rest()
+    })?;
     sources.edit(
         "src/syntax_highlighting/tests.rs",
         patch_syntax_highlighting_benches,

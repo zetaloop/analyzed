@@ -620,8 +620,15 @@ impl SharedWorld {
             .iter()
             .map(|workspace| &workspace.input)
         {
-            let mut proc_macro_paths = ProcMacroPaths::default();
-            let crate_id_map = crate_graph.extend(input.crate_graph.clone(), &mut proc_macro_paths);
+            let mut graph = input.crate_graph.clone();
+            for (id, result) in &input.proc_macros {
+                let artifact = match result {
+                    Ok(_) => input.proc_macro_paths[id].clone().map(|(_, path)| path),
+                    Err(error) => Err(error.clone()),
+                };
+                graph.set_proc_macro(*id, Some(triomphe::Arc::new(artifact)));
+            }
+            let crate_id_map = crate_graph.extend(graph, &mut ProcMacroPaths::default());
             for (crate_id, proc_macro) in &input.proc_macros {
                 if let Some(crate_id) = crate_id_map.get(crate_id).copied() {
                     proc_macros.insert(crate_id, proc_macro.clone());

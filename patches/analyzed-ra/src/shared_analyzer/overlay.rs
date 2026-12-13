@@ -625,6 +625,7 @@ impl SharedWorld {
                 data.proc_macro_cwd.clone(),
                 krate.workspace_data(db).clone(),
             );
+            graph.set_proc_macro(builder, data.proc_macro.clone());
             base_builders.insert(*krate, builder);
         }
 
@@ -647,6 +648,7 @@ impl SharedWorld {
                     data.proc_macro_cwd.clone(),
                     base_crate.workspace_data(db).clone(),
                 );
+                graph.set_proc_macro(builder, data.proc_macro.clone());
                 overlay_builders.insert((*session_id, *base_crate), builder);
             }
         }

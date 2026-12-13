@@ -25,11 +25,20 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_input(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(item("CrateData"))?
+        .add_field("pub proc_macro: Option<variants::ProcMacroArtifact>")?;
+    source
+        .select(item("CrateGraphBuilder::add_crate_root").record("CrateData"))?
+        .add_field("proc_macro: None")?;
     let set = item("CrateGraphBuilder::set_in_db");
     source
         .select(set.clone().call("all_crates"))?
         .redirect("crate::raw_all_crates")?;
     let go = set.clone().item("go");
+    source
+        .select(go.clone().record("BuiltCrateData"))?
+        .add_field("proc_macro: krate.basic.proc_macro.clone()")?;
     source
         .select(
             set.clone()
