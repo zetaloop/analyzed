@@ -214,7 +214,7 @@ impl SharedAnalyzerRegistry {
         for (load_key, workspace) in sources {
             if let Some(Ok(key)) = proc_macro_spawn_key(
                 &workspace,
-                &config.load.cargo.extra_env,
+                &config.load.cargo,
                 &config.load.to_load_cargo_config(),
             ) && !keys.iter().any(|old| old == &key)
             {

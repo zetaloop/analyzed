@@ -48,8 +48,23 @@ impl Environment {
         Self((!changes.is_empty()).then(|| Arc::new(changes)))
     }
 
-    pub fn changes(&self) -> impl Iterator<Item = (&OsString, &Option<OsString>)> {
+    pub fn changes(&self) -> impl Iterator<Item = (&OsString, &Option<OsString>)> + Clone {
         self.0.iter().flat_map(|map| map.iter())
+    }
+
+    pub fn set(&mut self, key: &str, value: Option<&str>) {
+        let key = name(key.as_ref());
+        let value = value.map(OsString::from);
+        if env::var_os(&*key) == value {
+            if let Some(changes) = &mut self.0 {
+                Arc::make_mut(changes).remove(&*key);
+                if changes.is_empty() {
+                    self.0 = None;
+                }
+            }
+        } else {
+            Arc::make_mut(self.0.get_or_insert_default()).insert(key.into_owned(), value);
+        }
     }
 
     pub fn var_os(&self, key: &str) -> Option<OsString> {

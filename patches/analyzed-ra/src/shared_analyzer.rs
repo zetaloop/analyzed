@@ -23,7 +23,7 @@ pub(crate) use loader::{ChangedPath, DiskEvent, LoaderHandle};
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque, hash_map::Entry},
-    env, fmt,
+    fmt,
     hash::{Hash, Hasher},
     path::PathBuf,
     sync::{
@@ -2125,7 +2125,7 @@ impl LoadedWorkspaceFiles {
 type ProcMacroSpawnKey = (
     AbsPathBuf,
     Option<semver::Version>,
-    FxHashMap<String, Option<String>>,
+    project_model::Environment,
 );
 type SharedProcMacroClient = (ProcMacroSpawnKey, Arc<ProcMacroClient>);
 static POOLS: LazyLock<Mutex<Vec<MacroPool>>> = LazyLock::new(Mutex::default);
@@ -2142,7 +2142,7 @@ impl MacroPool {
             let count = self.users.values().copied().max().unwrap_or(1);
             client.resize(
                 count.try_into().expect("nonzero macro process count"),
-                &self.key.2,
+                self.key.2.changes(),
                 self.key.1.as_ref(),
             )?;
         }
@@ -2166,7 +2166,7 @@ impl MacroPool {
         }
         let (path, toolchain, env) = key;
         let client = Arc::new(
-            ProcMacroClient::spawn(path, env, toolchain.as_ref(), processes)
+            ProcMacroClient::spawn(path, env.changes(), toolchain.as_ref(), processes)
                 .map_err(proc_macro_loading_error)?,
         );
         pools.push(Self {
@@ -2393,7 +2393,7 @@ impl SharedLoadConfig {
 
 fn proc_macro_spawn_key(
     workspace: &ProjectWorkspace,
-    extra_env: &FxHashMap<String, Option<String>>,
+    config: &CargoConfig,
     load_config: &LoadCargoConfig,
 ) -> Option<Result<ProcMacroSpawnKey, ProcMacroLoadingError>> {
     let path = match &load_config.with_proc_macro_server {
@@ -2405,30 +2405,26 @@ fn proc_macro_spawn_key(
         ProcMacroServerChoice::None => return None,
     };
 
-    let env: FxHashMap<_, _> = match &workspace.kind {
-        ProjectWorkspaceKind::Cargo { cargo, .. }
-        | ProjectWorkspaceKind::DetachedFile {
-            cargo: Some((cargo, ..)),
-            ..
-        } => cargo
-            .env()
-            .into_iter()
-            .map(|(k, v)| (k.clone(), Some(v.clone())))
-            .chain(extra_env.iter().map(|(k, v)| (k.clone(), v.clone())))
-            .chain(
-                workspace
-                    .sysroot
-                    .root()
-                    .filter(|_| {
-                        !extra_env.contains_key("RUSTUP_TOOLCHAIN")
-                            && env::var_os("RUSTUP_TOOLCHAIN").is_none()
-                    })
-                    .map(|it| ("RUSTUP_TOOLCHAIN".to_owned(), Some(it.to_string()))),
-            )
-            .collect(),
-
-        _ => Default::default(),
-    };
+    let mut env = config.environment.clone();
+    for (key, value) in &config.extra_env {
+        env.set(key, value.as_deref());
+    }
+    if let ProjectWorkspaceKind::Cargo { cargo, .. }
+    | ProjectWorkspaceKind::DetachedFile {
+        cargo: Some((cargo, ..)),
+        ..
+    } = &workspace.kind
+    {
+        for (key, value) in cargo.env() {
+            env.set(key, Some(value));
+        }
+        if let Some(root) = workspace.sysroot.root()
+            && !config.extra_env.contains_key("RUSTUP_TOOLCHAIN")
+            && env.var_os("RUSTUP_TOOLCHAIN").is_none()
+        {
+            env.set("RUSTUP_TOOLCHAIN", Some(root.as_str()));
+        }
+    }
 
     Some(Ok((path, workspace.toolchain.clone(), env)))
 }

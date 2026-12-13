@@ -17,7 +17,29 @@ pub(super) fn patch(sources: &mut Sources) -> Result<()> {
         source.select(root())?.mount_module("mod capacity", "capacity.rs")?;
         Ok(())
     })?;
+    sources.edit("src/process.rs", |source| {
+        source
+            .select(root())?
+            .mount_module("mod environment", "environment.rs")?;
+        source
+            .select(item("ProcMacroServerProcess::run"))?
+            .add_parameter("var: impl Fn(&str) -> Option<std::ffi::OsString>")?;
+        source
+            .select(item("ProcMacroServerProcess::run").call("std::env::var_os"))?
+            .redirect("var")?;
+        source
+            .select(item("ProcMacroServerProcess::spawn").call("Self::run"))?
+            .add_argument(
+                "|key| environment::get(env.clone().into_iter().map(|(k,v)| (k,v.as_ref())),key)",
+            )?;
+        source
+            .select(item("mk_child").call("std::env::var_os"))?
+            .forward("environment::get", &["cmd.get_envs()"])
+    })?;
     sources.edit("src/client.rs", |source| {
+        source
+            .select(item("ProcMacroClient::with_io_channels").call("ProcMacroServerProcess::run"))?
+            .add_argument("|key| std::env::var_os(key)")?;
         source
             .select(item("ProcMacroClient::exited"))?
             .set_return_type("Option<ServerError>")?;

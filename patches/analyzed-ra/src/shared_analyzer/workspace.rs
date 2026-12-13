@@ -289,7 +289,7 @@ impl SharedWorld {
         let packages = workspace.n_packages();
         let load_config = config.load.to_load_cargo_config();
         let mut source = ProcMacroSource {
-            key: proc_macro_spawn_key(&workspace, &config.load.cargo.extra_env, &load_config),
+            key: proc_macro_spawn_key(&workspace, &config.load.cargo, &load_config),
             client: None,
             paths: ProcMacroPaths::default(),
         };
