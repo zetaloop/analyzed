@@ -163,42 +163,15 @@ impl SharedAnalyzerRegistry {
         world: &Mutex<SharedWorld>,
         config: &SharedAnalyzerConfig,
         sources: Vec<(WorkspaceId, ProjectWorkspace)>,
-    ) -> anyhow::Result<(Vec<PreparedWorkspaceLoad>, Vec<ProcMacroSpawnKey>)> {
-        let load_keys = sources
-            .iter()
-            .map(|(load_key, _)| load_key.clone())
-            .collect::<Vec<_>>();
-        let (mut keys, clients, base_file_ids) = {
+    ) -> anyhow::Result<Vec<PreparedWorkspaceLoad>> {
+        let (rejected, base_file_ids) = {
             let world = world
                 .lock()
                 .map_err(|error| anyhow::format_err!("shared world mutex is poisoned: {error}"))?;
-            (
-                world.proc_macro_reload_keys(&load_keys),
-                world.proc_macro_clients(),
-                Arc::clone(&world.base_file_ids),
-            )
+            (world.proc_macro_clients(), Arc::clone(&world.base_file_ids))
         };
-        let mut rejected = clients
-            .iter()
-            .filter(|(key, _)| keys.iter().any(|reload| reload == key))
-            .map(|(_, client)| Arc::clone(client))
-            .collect::<Vec<_>>();
         let mut loaded = Vec::new();
         for (load_key, workspace) in sources {
-            if let Some(Ok(key)) = proc_macro_spawn_key(
-                &workspace,
-                &config.load.cargo,
-                &config.load.to_load_cargo_config(),
-            ) && !keys.iter().any(|old| old == &key)
-            {
-                rejected.extend(
-                    clients
-                        .iter()
-                        .filter(|(client_key, _)| client_key == &key)
-                        .map(|(_, client)| Arc::clone(client)),
-                );
-                keys.push(key);
-            }
             loaded.push(SharedWorld::prepare_loaded_workspace(
                 load_key,
                 workspace,
@@ -208,7 +181,7 @@ impl SharedAnalyzerRegistry {
                 &base_file_ids,
             )?);
         }
-        Ok((loaded, keys))
+        Ok(loaded)
     }
 
     fn reload_continuation(
@@ -271,10 +244,9 @@ impl SharedAnalyzerRegistry {
                 owners.push((load_key, owner));
             }
             let scan = scan::Scan::start(&world)?;
-            let (loaded, keys) = self.prepare_reload_workspaces(&world, config, sources)?;
+            let loaded = self.prepare_reload_workspaces(&world, config, sources)?;
             let _phase = self.begin_operation_phase(&key, &reload)?;
-            reload.set_keys(keys.clone());
-            scan.commit(loaded, Some(&keys))?;
+            scan.commit(loaded)?;
             let mut state = self.state()?;
             Ok::<_, anyhow::Error>(
                 owners
@@ -595,7 +567,7 @@ impl SharedAnalyzerRegistry {
                             config.load.macro_state(),
                             &scan.file_ids,
                         )?;
-                        scan.commit(vec![loaded], None)
+                        scan.commit(vec![loaded])
                     });
                 guard.complete(result);
             }
@@ -811,22 +783,6 @@ impl SharedAnalyzerReload {
                 Ordering::SeqCst,
             )
             .is_ok()
-    }
-
-    pub(super) fn set_keys(&self, keys: Vec<ProcMacroSpawnKey>) {
-        *self
-            .keys
-            .lock()
-            .expect("shared analyzer reload mutex poisoned") = keys;
-    }
-
-    pub(super) fn active_keys(&self) -> Option<Vec<ProcMacroSpawnKey>> {
-        (self.turn_ready() && !self.finished()).then(|| {
-            self.keys
-                .lock()
-                .expect("shared operation keys mutex poisoned")
-                .clone()
-        })
     }
 
     pub(super) fn finished(&self) -> bool {

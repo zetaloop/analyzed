@@ -104,7 +104,6 @@ type Completion = Arc<OnceLock<()>>;
 pub(crate) struct SharedAnalyzerReload {
     pending: Vec<Completion>,
     phase: Mutex<()>,
-    keys: Mutex<Vec<ProcMacroSpawnKey>>,
     generation: AtomicU64,
     turn_ready: AtomicBool,
     done: Completion,
@@ -1124,43 +1123,6 @@ impl SharedAnalyzerRuntime {
         finished
     }
 
-    fn reload_keys(&self) -> Option<Vec<ProcMacroSpawnKey>> {
-        self.session
-            .reload
-            .lock()
-            .expect("shared reload mutex poisoned")
-            .as_ref()
-            .and_then(|reload| reload.active_keys())
-    }
-
-    fn rebuild_keys(&self) -> Option<Vec<ProcMacroSpawnKey>> {
-        self.session
-            .rebuild
-            .lock()
-            .expect("shared rebuild mutex poisoned")
-            .as_ref()
-            .and_then(|rebuild| rebuild.active_keys())
-    }
-
-    fn operation_keys(&self) -> Option<Vec<ProcMacroSpawnKey>> {
-        self.reload_keys().or_else(|| self.rebuild_keys())
-    }
-
-    fn set_operation_keys(&self, rebuild: bool, keys: Vec<ProcMacroSpawnKey>) {
-        let operation = if rebuild {
-            &self.session.rebuild
-        } else {
-            &self.session.reload
-        };
-        if let Some(operation) = operation
-            .lock()
-            .expect("shared operation mutex poisoned")
-            .as_ref()
-        {
-            operation.set_keys(keys);
-        }
-    }
-
     pub(crate) fn reload_operation_token(&self) -> Option<SharedAnalyzerOperationToken> {
         let operation = self
             .session
@@ -1466,7 +1428,7 @@ impl SharedAnalyzerRuntime {
             .expect("shared world mutex poisoned");
         let clients = world
             .loaded_workspaces_in(self.workspace_ids())
-            .filter_map(|ws| ws.input.proc_macro_source.client.as_ref()?.as_ref().ok())
+            .filter_map(|ws| ws.input.proc_macro_source.client())
             .collect::<Vec<_>>();
         let n = self.session.processes.load(Ordering::Relaxed);
         let mut pools = POOLS.lock().unwrap();
@@ -1498,10 +1460,7 @@ impl SharedAnalyzerRuntime {
         build_scripts: &[anyhow::Result<WorkspaceBuildScripts>],
         operation: &SharedAnalyzerOperationToken,
     ) -> anyhow::Result<bool> {
-        let scope = self
-            .reload_keys()
-            .map_or(BuildDataScope::Normal, BuildDataScope::Reload);
-        self.apply_build_data(workspaces, build_scripts, operation, scope)
+        self.apply_build_data(workspaces, build_scripts, operation, false)
     }
 
     pub(crate) fn reload_active(&self) -> bool {
@@ -1525,29 +1484,22 @@ impl SharedAnalyzerRuntime {
     }
 
     pub(crate) fn proc_macros_pending(&self) -> bool {
-        if !self.operation_ready().unwrap_or(false) {
-            return false;
-        }
-        let world = self
-            .session
-            .world
-            .lock()
-            .expect("shared world mutex poisoned");
-        let operation_keys = self.operation_keys();
-        world.proc_macros_pending(&self.session.workspace_ids, operation_keys.as_deref())
+        self.proc_macro_load_request().is_some()
     }
 
     pub(crate) fn proc_macro_load_request(&self) -> Option<SharedProcMacroLoadRequest> {
         if !self.operation_ready().unwrap_or(false) {
             return None;
         }
-        let world = self
-            .session
+        let refresh = self.reload_active()
+            || self
+                .rebuild_operation_token()
+                .is_some_and(|op| op.operation.is_some_and(|op| op.turn_ready()));
+        self.session
             .world
             .lock()
-            .expect("shared world mutex poisoned");
-        let operation_keys = self.operation_keys();
-        world.proc_macro_load_request(&self.session.workspace_ids, operation_keys.as_deref())
+            .expect("shared world mutex poisoned")
+            .proc_macro_load_request(&self.session.workspace_ids, refresh)
     }
 
     pub(crate) fn commit_proc_macro_load(
@@ -1575,12 +1527,7 @@ impl SharedAnalyzerRuntime {
         build_scripts: &[anyhow::Result<WorkspaceBuildScripts>],
         operation: &SharedAnalyzerOperationToken,
     ) -> anyhow::Result<bool> {
-        self.apply_build_data(
-            workspaces,
-            build_scripts,
-            operation,
-            BuildDataScope::Rebuild,
-        )
+        self.apply_build_data(workspaces, build_scripts, operation, true)
     }
 
     fn apply_build_data(
@@ -1588,7 +1535,7 @@ impl SharedAnalyzerRuntime {
         workspaces: &[ProjectWorkspace],
         build_scripts: &[anyhow::Result<WorkspaceBuildScripts>],
         operation: &SharedAnalyzerOperationToken,
-        scope: BuildDataScope,
+        rebuild: bool,
     ) -> anyhow::Result<bool> {
         if !self.operation_ready()? {
             return Ok(false);
@@ -1602,27 +1549,21 @@ impl SharedAnalyzerRuntime {
                 &self.session.workspace_ids,
                 workspaces,
                 build_scripts,
-                scope,
+                rebuild,
             )?;
         let Some(snapshot) = snapshot else {
             return Ok(false);
         };
-        let mut prepared = snapshot.prepare();
-        let Some(committed) = self.commit_operation(operation, || {
+        let prepared = snapshot.prepare();
+        self.commit_operation(operation, || {
             let _write = self.session.access.write(&self.session.world, None);
             let mut world =
                 self.session.world.lock().map_err(|error| {
                     anyhow::format_err!("shared world mutex is poisoned: {error}")
                 })?;
-            world.commit_build_data(&mut prepared)
-        })?
-        else {
-            return Ok(false);
-        };
-        if committed && let Some((rebuild, keys)) = prepared.operation_keys {
-            self.set_operation_keys(rebuild, keys);
-        }
-        Ok(committed)
+            world.commit_build_data(prepared)
+        })
+        .map(|result| result.unwrap_or(false))
     }
 
     fn workspace_ids(&self) -> &[WorkspaceId] {
@@ -2116,7 +2057,6 @@ type ProcMacroSpawnKey = (
     Option<semver::Version>,
     project_model::Environment,
 );
-type SharedProcMacroClient = (ProcMacroSpawnKey, Arc<ProcMacroClient>);
 static POOLS: LazyLock<Mutex<Vec<MacroPool>>> = LazyLock::new(Mutex::default);
 
 struct MacroPool {
@@ -2213,38 +2153,24 @@ struct PreparedWorkspaceLoad {
 struct BuildDataWorkspace {
     load: Arc<SharedLoadConfig>,
     id: WorkspaceId,
-    update: Option<(ProjectWorkspace, Arc<LoadedWorkspaceFiles>)>,
+    workspace: ProjectWorkspace,
+    files: Arc<LoadedWorkspaceFiles>,
     source: Arc<ProcMacroSource>,
 }
 
 struct BuildDataSnapshot {
     workspaces: Vec<BuildDataWorkspace>,
-    operation_keys: Option<(bool, Vec<ProcMacroSpawnKey>)>,
-}
-
-struct PreparedGraph {
-    workspace: ProjectWorkspace,
-    files: Arc<LoadedWorkspaceFiles>,
-    source_root_config: SourceRootConfig,
-    crate_graph: CrateGraphBuilder,
+    rejected: Option<Vec<Arc<ProcMacroClient>>>,
 }
 
 struct PreparedBuildDataWorkspace {
     id: WorkspaceId,
-    graph: Option<PreparedGraph>,
+    workspace: ProjectWorkspace,
+    files: Arc<LoadedWorkspaceFiles>,
+    source_root_config: SourceRootConfig,
+    crate_graph: CrateGraphBuilder,
     source: Arc<ProcMacroSource>,
     macros: Vec<ProcMacroLoad>,
-}
-
-struct PreparedBuildData {
-    workspaces: Vec<PreparedBuildDataWorkspace>,
-    operation_keys: Option<(bool, Vec<ProcMacroSpawnKey>)>,
-}
-
-enum BuildDataScope {
-    Normal,
-    Reload(Vec<ProcMacroSpawnKey>),
-    Rebuild,
 }
 
 #[derive(Debug, Clone)]
@@ -2255,6 +2181,10 @@ struct ProcMacroSource {
 }
 
 impl ProcMacroSource {
+    fn client(&self) -> Option<&Arc<ProcMacroClient>> {
+        self.client.as_ref()?.as_ref().ok()
+    }
+
     fn key(&self) -> Option<&ProcMacroSpawnKey> {
         self.key.as_ref()?.as_ref().ok()
     }
@@ -2290,7 +2220,7 @@ impl ProcMacroSource {
 
 #[derive(Default, Debug)]
 pub(crate) struct SharedProcMacroLoadResponse {
-    workspaces: Vec<(WorkspaceId, Arc<ProcMacroSource>, Vec<ProcMacroLoad>)>,
+    workspaces: Vec<(MacroTarget, Vec<ProcMacroLoad>)>,
 }
 
 impl SharedProcMacroLoadResponse {
@@ -2299,8 +2229,15 @@ impl SharedProcMacroLoadResponse {
     }
 }
 
+#[derive(Debug)]
+struct MacroTarget {
+    id: WorkspaceId,
+    original: Arc<ProcMacroSource>,
+    source: Arc<ProcMacroSource>,
+}
+
 pub(crate) struct SharedProcMacroLoadRequest {
-    workspaces: Vec<(WorkspaceId, Arc<ProcMacroSource>, Arc<SharedLoadConfig>)>,
+    workspaces: Vec<(MacroTarget, Arc<SharedLoadConfig>)>,
 }
 
 impl SharedProcMacroLoadRequest {
@@ -2308,7 +2245,8 @@ impl SharedProcMacroLoadRequest {
         let workspaces = self
             .workspaces
             .into_iter()
-            .map(|(id, source, load)| {
+            .map(|(target, load)| {
+                let source = &target.source;
                 let proc_macros = collect_proc_macros(
                     &source.server(),
                     source.paths.clone(),
@@ -2316,7 +2254,7 @@ impl SharedProcMacroLoadRequest {
                     ProcMacroLoadState::Ready,
                     &|path| progress(path.to_string()),
                 );
-                (id, source, proc_macros)
+                (target, proc_macros)
             })
             .collect();
         SharedProcMacroLoadResponse { workspaces }
@@ -2324,53 +2262,38 @@ impl SharedProcMacroLoadRequest {
 }
 
 impl BuildDataSnapshot {
-    fn prepare(self) -> PreparedBuildData {
-        let rebuild = self
-            .operation_keys
-            .as_ref()
-            .is_some_and(|(rebuild, _)| *rebuild);
-        let rejected = if rebuild {
-            self.workspaces
-                .iter()
-                .filter_map(|ws| ws.source.client.as_ref()?.as_ref().ok().cloned())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let workspaces = self
-            .workspaces
+    fn prepare(self) -> Vec<PreparedBuildDataWorkspace> {
+        self.workspaces
             .into_iter()
             .map(|snapshot| {
-                let mut source = (*snapshot.source).clone();
-                if rebuild || source.client.is_none() {
-                    source.bind(snapshot.load.processes, &rejected);
+                let BuildDataWorkspace {
+                    id,
+                    load,
+                    workspace,
+                    files,
+                    source,
+                } = snapshot;
+                let mut source = (*source).clone();
+                if let Some(rejected) = &self.rejected {
+                    source.bind(load.processes, rejected);
                 }
-                let graph = snapshot.update.map(|(workspace, files)| {
-                    let source_root_config = workspace_source_root_config(&workspace);
-                    let (crate_graph, paths) = workspace.to_crate_graph(
-                        &mut |path| files.existing_file_id(path),
-                        &snapshot.load.cargo.extra_env,
-                    );
-                    source.paths = paths;
-                    PreparedGraph {
-                        workspace,
-                        files,
-                        source_root_config,
-                        crate_graph,
-                    }
-                });
+                let source_root_config = workspace_source_root_config(&workspace);
+                let (crate_graph, paths) = workspace.to_crate_graph(
+                    &mut |path| files.existing_file_id(path),
+                    &load.cargo.extra_env,
+                );
+                source.paths = paths;
                 PreparedBuildDataWorkspace {
-                    id: snapshot.id,
-                    graph,
-                    macros: source.pending(&snapshot.load),
+                    id,
+                    workspace,
+                    files,
+                    source_root_config,
+                    crate_graph,
+                    macros: source.pending(&load),
                     source: Arc::new(source),
                 }
             })
-            .collect();
-        PreparedBuildData {
-            workspaces,
-            operation_keys: self.operation_keys,
-        }
+            .collect()
     }
 }
 

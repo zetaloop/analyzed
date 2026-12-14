@@ -96,11 +96,7 @@ impl<'a> Scan<'a> {
         })
     }
 
-    pub(super) fn commit(
-        self,
-        mut loads: Vec<PreparedWorkspaceLoad>,
-        reload: Option<&[ProcMacroSpawnKey]>,
-    ) -> anyhow::Result<()> {
+    pub(super) fn commit(self, mut loads: Vec<PreparedWorkspaceLoad>) -> anyhow::Result<()> {
         let (commits, files, access) = {
             let world = lock_world(self.world)?;
             (
@@ -212,7 +208,7 @@ impl<'a> Scan<'a> {
                 (load.id.clone(), load.scope.clone())
             })
             .collect();
-        world.commit_workspace_batch(loads, reload)?;
+        world.commit_workspace_batch(loads)?;
         if !pending.is_empty() {
             world.notify_workspace_updates(0, &pending);
         }

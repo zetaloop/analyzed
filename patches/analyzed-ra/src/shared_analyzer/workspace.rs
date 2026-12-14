@@ -1,28 +1,10 @@
 use super::*;
 
 impl SharedWorld {
-    pub(super) fn proc_macro_reload_keys(&self, ids: &[WorkspaceId]) -> Vec<ProcMacroSpawnKey> {
-        let mut keys = Vec::new();
-        for ws in self.loaded_workspaces_in(ids) {
-            if let Some(key) = ws.input.proc_macro_source.key()
-                && !keys.contains(key)
-            {
-                keys.push(key.clone());
-            }
-        }
-        keys
-    }
-
-    pub(super) fn proc_macro_clients(&self) -> Vec<SharedProcMacroClient> {
+    pub(super) fn proc_macro_clients(&self) -> Vec<Arc<ProcMacroClient>> {
         self.loaded_workspaces
             .values()
-            .filter_map(|ws| {
-                let source = &ws.input.proc_macro_source;
-                Some((
-                    source.key()?.clone(),
-                    source.client.as_ref()?.as_ref().ok()?.clone(),
-                ))
-            })
+            .filter_map(|ws| ws.input.proc_macro_source.client().cloned())
             .collect()
     }
 
@@ -47,80 +29,57 @@ impl SharedWorld {
         workspace_ids: &[WorkspaceId],
         workspaces: &[ProjectWorkspace],
         build_scripts: &[anyhow::Result<WorkspaceBuildScripts>],
-        scope: BuildDataScope,
+        rebuild: bool,
     ) -> anyhow::Result<Option<BuildDataSnapshot>> {
         if workspace_ids.len() != workspaces.len() || workspaces.len() != build_scripts.len() {
             anyhow::bail!("shared build-data response is inconsistent");
         }
 
-        let mut updated_workspaces = FxHashMap::default();
+        let mut updates = Vec::with_capacity(workspaces.len());
         for ((index, workspace), build_scripts) in
             workspace_ids.iter().zip(workspaces).zip(build_scripts)
         {
-            let loaded = &self.loaded_workspaces[index].workspace;
+            let loaded = &self.loaded_workspaces[index];
             if !matches!(
                 workspace.kind,
                 ProjectWorkspaceKind::DetachedFile { cargo: None, .. }
-            ) && !loaded.eq_ignore_build_data(workspace)
+            ) && !loaded.workspace.eq_ignore_build_data(workspace)
             {
                 return Ok(None);
             }
             let mut workspace = workspace.clone();
             workspace.set_build_scripts(build_scripts.as_ref().ok().cloned().unwrap_or_default());
-            updated_workspaces.insert(index, workspace);
+            updates.push(BuildDataWorkspace {
+                id: index.clone(),
+                workspace,
+                load: loaded.load.clone(),
+                files: loaded._vfs.clone(),
+                source: loaded.input.proc_macro_source.clone(),
+            });
         }
-
-        let operation_keys = match scope {
-            BuildDataScope::Normal => None,
-            BuildDataScope::Reload(keys) => Some((false, keys)),
-            BuildDataScope::Rebuild => Some((true, self.proc_macro_reload_keys(workspace_ids))),
-        };
-        let keys = operation_keys.as_ref().map(|(_, keys)| keys.as_slice());
-        let workspaces = self
-            .proc_macro_ids(workspace_ids, keys)
-            .into_iter()
-            .map(|id| {
-                let loaded = &self.loaded_workspaces[&id];
-                let update = updated_workspaces
-                    .remove(&id)
-                    .map(|ws| (ws, loaded._vfs.clone()));
-                BuildDataWorkspace {
-                    load: loaded.load.clone(),
-                    id,
-                    update,
-                    source: loaded.input.proc_macro_source.clone(),
-                }
-            })
-            .collect();
         Ok(Some(BuildDataSnapshot {
-            workspaces,
-            operation_keys,
+            workspaces: updates,
+            rejected: rebuild.then(|| self.proc_macro_clients()),
         }))
     }
 
     pub(super) fn commit_build_data(
         &mut self,
-        prepared: &mut PreparedBuildData,
+        prepared: Vec<PreparedBuildDataWorkspace>,
     ) -> anyhow::Result<bool> {
-        if prepared.workspaces.iter().any(|p| {
-            p.graph.as_ref().is_some_and(|g| {
-                self.loaded_workspaces
-                    .get(&p.id)
-                    .is_some_and(|ws| !Arc::ptr_eq(&ws._vfs, &g.files))
-            })
+        if prepared.iter().any(|p| {
+            self.loaded_workspaces
+                .get(&p.id)
+                .is_none_or(|ws| !Arc::ptr_eq(&ws._vfs, &p.files))
         }) {
             return Ok(false);
         }
-        for prepared in prepared.workspaces.drain(..) {
-            let Some(loaded) = self.loaded_workspaces.get_mut(&prepared.id) else {
-                continue;
-            };
-            if let Some(graph) = prepared.graph {
-                loaded.workspace = graph.workspace;
-                loaded.input.source_root_config = graph.source_root_config;
-                loaded.input.crate_graph = graph.crate_graph;
-                loaded.input.build_data_loaded = true;
-            }
+        for prepared in prepared {
+            let loaded = &mut self.loaded_workspaces[&prepared.id];
+            loaded.workspace = prepared.workspace;
+            loaded.input.source_root_config = prepared.source_root_config;
+            loaded.input.crate_graph = prepared.crate_graph;
+            loaded.input.build_data_loaded = true;
             loaded.input.proc_macros = prepared.macros;
             loaded.input.proc_macros_loaded = loaded.load.macro_state()
                 == ProcMacroLoadState::Disabled
@@ -133,30 +92,6 @@ impl SharedWorld {
         Ok(true)
     }
 
-    fn proc_macro_ids(
-        &self,
-        ids: &[WorkspaceId],
-        reload_keys: Option<&[ProcMacroSpawnKey]>,
-    ) -> Vec<WorkspaceId> {
-        let mut targets = ids.to_vec();
-        if let Some(keys) = reload_keys {
-            targets.extend(
-                self.loaded_workspaces
-                    .iter()
-                    .filter(|(id, ws)| {
-                        !ids.contains(id)
-                            && ws
-                                .input
-                                .proc_macro_source
-                                .key()
-                                .is_some_and(|key| keys.contains(key))
-                    })
-                    .map(|(id, _)| id.clone()),
-            );
-        }
-        targets
-    }
-
     pub(super) fn build_data_pending(&self, workspace_ids: &[WorkspaceId]) -> bool {
         workspace_ids.iter().any(|index| {
             self.loaded_workspaces
@@ -165,60 +100,85 @@ impl SharedWorld {
         })
     }
 
-    pub(super) fn proc_macros_pending(
-        &self,
-        workspace_ids: &[WorkspaceId],
-        reload_keys: Option<&[ProcMacroSpawnKey]>,
-    ) -> bool {
-        self.proc_macro_ids(workspace_ids, reload_keys)
-            .into_iter()
-            .any(|index| {
-                let Some(workspace) = self.loaded_workspaces.get(&index) else {
-                    return false;
-                };
-                workspace.input.build_data_loaded && !workspace.input.proc_macros_loaded
-            })
-    }
-
     pub(super) fn proc_macro_load_request(
         &self,
-        workspace_ids: &[WorkspaceId],
-        reload_keys: Option<&[ProcMacroSpawnKey]>,
+        ids: &[WorkspaceId],
+        refresh: bool,
     ) -> Option<SharedProcMacroLoadRequest> {
-        let workspace_ids = self.proc_macro_ids(workspace_ids, reload_keys);
-        let workspaces = workspace_ids
-            .iter()
-            .filter_map(|index| {
-                let workspace = self.loaded_workspaces.get(index)?;
-                let pending =
-                    workspace.input.build_data_loaded && !workspace.input.proc_macros_loaded;
-                pending.then(|| {
-                    (
-                        index.clone(),
-                        workspace.input.proc_macro_source.clone(),
-                        workspace.load.clone(),
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-        (!workspaces.is_empty()).then(|| SharedProcMacroLoadRequest { workspaces })
+        let mut workspaces = Vec::new();
+        for id in ids {
+            let Some(ws) = self.loaded_workspaces.get(id) else {
+                continue;
+            };
+            if ws.input.build_data_loaded && !ws.input.proc_macros_loaded {
+                let original = ws.input.proc_macro_source.clone();
+                workspaces.push((
+                    MacroTarget {
+                        id: id.clone(),
+                        source: original.clone(),
+                        original,
+                    },
+                    ws.load.clone(),
+                ));
+            }
+        }
+        if refresh {
+            // Peers keep their current workers until their replacement macros are ready.
+            for (id, ws) in &self.loaded_workspaces {
+                if ids.contains(id) || !ws.input.build_data_loaded || !ws.input.proc_macros_loaded {
+                    continue;
+                }
+                let original = &ws.input.proc_macro_source;
+                let Some(key) = original.key() else { continue };
+                let Some(client) = self
+                    .loaded_workspaces_in(ids)
+                    .map(|owner| &owner.input.proc_macro_source)
+                    .find(|source| source.key() == Some(key))
+                    .and_then(|source| source.client())
+                else {
+                    continue;
+                };
+                if original
+                    .client()
+                    .is_some_and(|old| Arc::ptr_eq(old, client))
+                {
+                    continue;
+                }
+                let source = Arc::new(ProcMacroSource {
+                    client: Some(Ok(client.clone())),
+                    ..(**original).clone()
+                });
+                workspaces.push((
+                    MacroTarget {
+                        id: id.clone(),
+                        original: original.clone(),
+                        source,
+                    },
+                    ws.load.clone(),
+                ));
+            }
+        }
+        (!workspaces.is_empty()).then_some(SharedProcMacroLoadRequest { workspaces })
     }
 
     pub(super) fn commit_proc_macro_load(
         &mut self,
         response: SharedProcMacroLoadResponse,
     ) -> anyhow::Result<bool> {
-        if response.workspaces.iter().any(|(id, source, _)| {
+        if response.workspaces.iter().any(|(target, _)| {
             self.loaded_workspaces
-                .get(id)
-                .is_some_and(|ws| !Arc::ptr_eq(&ws.input.proc_macro_source, source))
+                .get(&target.id)
+                .is_some_and(|ws| !Arc::ptr_eq(&ws.input.proc_macro_source, &target.original))
         }) {
             return Ok(false);
         }
-        for (index, _, proc_macros) in response.workspaces {
-            let Some(workspace) = self.loaded_workspaces.get_mut(&index) else {
+        for (target, proc_macros) in response.workspaces {
+            let Some(workspace) = self.loaded_workspaces.get_mut(&target.id) else {
                 continue;
             };
+            workspace.input.proc_macro_source = target.source;
+            workspace.summary.proc_macro_server =
+                workspace.input.proc_macro_source.client().is_some();
             workspace.input.proc_macros = proc_macros;
             workspace.input.proc_macros_loaded = true;
         }
@@ -355,26 +315,11 @@ impl SharedWorld {
         })
     }
 
-    fn invalidate_proc_macro_groups(&mut self, ids: &[WorkspaceId], keys: &[ProcMacroSpawnKey]) {
-        for (id, workspace) in &mut self.loaded_workspaces {
-            let source = &mut workspace.input.proc_macro_source;
-            if ids.contains(id) || !source.key().is_some_and(|key| keys.contains(key)) {
-                continue;
-            }
-            Arc::make_mut(source).client = None;
-            workspace.input.proc_macros = source.pending(&workspace.load);
-            workspace.input.proc_macros_loaded = source.paths.is_empty();
-            workspace.summary.proc_macro_server = false;
-        }
-    }
-
     pub(super) fn commit_workspace_batch(
         &mut self,
         loaded: Vec<PreparedWorkspaceLoad>,
-        reload_keys: Option<&[ProcMacroSpawnKey]>,
     ) -> anyhow::Result<()> {
         let mut changed_files = rustc_hash::FxHashSet::default();
-        let mut indexes = Vec::with_capacity(loaded.len());
         let mut file_texts = Vec::new();
         for loaded in loaded {
             let index = &loaded.id;
@@ -401,12 +346,8 @@ impl SharedWorld {
                     .insert(index.clone(), loaded.workspace);
             }
             file_texts.extend(loaded.texts);
-            indexes.push(loaded.id);
         }
 
-        if let Some(keys) = reload_keys {
-            self.invalidate_proc_macro_groups(&indexes, keys);
-        }
         self.apply_base_inputs(file_texts, changed_files)
     }
 
