@@ -352,10 +352,8 @@ impl Hash for SharedAnalyzerCargoConfigKey {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharedAnalyzerLoadKey {
     pub cargo: SharedAnalyzerCargoConfigKey,
-    pub expand_proc_attr_macros: bool,
     pub load_out_dirs_from_check: bool,
     pub proc_macro_server: SharedAnalyzerProcMacroServerKey,
-    pub ignored_proc_macros: Vec<(Box<str>, Vec<Box<str>>)>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -367,8 +365,15 @@ pub enum SharedAnalyzerProcMacroServerKey {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharedAnalyzerViewKey {
+    pub macros: MacroSettings,
     pub projects: Vec<String>,
     pub excluded_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct MacroSettings {
+    pub expand_proc_attr_macros: bool,
+    pub ignored_proc_macros: Vec<(Box<str>, Vec<Box<str>>)>,
 }
 
 #[derive(Clone)]
@@ -398,10 +403,27 @@ pub(crate) fn shared_analyzer_context_from_config(
     project_keys.extend(detached_files.iter().map(shared_detached_file_key));
     project_keys.sort();
     project_keys.dedup();
+    let mut ignored_proc_macros = Vec::new();
+    if config.expand_proc_macros() {
+        ignored_proc_macros.extend(config.ignored_proc_macros(None).iter().map(
+            |(name, macros)| {
+                let mut macros = macros.to_vec();
+                macros.sort();
+                macros.dedup();
+                (name.clone(), macros)
+            },
+        ));
+    }
+    ignored_proc_macros.sort();
+
     let load = shared_load_config_from_config(config)?;
     let backend_key = SharedAnalyzerBackendKey {
         load: Arc::clone(&load.key),
         workspace_view: SharedAnalyzerViewKey {
+            macros: MacroSettings {
+                expand_proc_attr_macros: config.expand_proc_attr_macros(),
+                ignored_proc_macros,
+            },
             projects: project_keys,
             excluded_paths: excluded_paths.clone(),
         },
@@ -491,25 +513,11 @@ impl SharedLoadConfig {
 fn shared_load_config_from_config(
     config: &crate::config::Config,
 ) -> anyhow::Result<SharedLoadConfig> {
-    let mut ignored_proc_macros = Vec::new();
-    if config.expand_proc_macros() {
-        ignored_proc_macros.extend(config.ignored_proc_macros(None).iter().map(
-            |(name, macros)| {
-                let mut macros = macros.to_vec();
-                macros.sort();
-                macros.dedup();
-                (name.clone(), macros)
-            },
-        ));
-    }
-    ignored_proc_macros.sort();
-
     let cargo = config.cargo(None);
     Ok(SharedLoadConfig {
         processes: config.proc_macro_num_processes(),
         key: Arc::new(SharedAnalyzerLoadKey {
             cargo: cargo_config_key(&cargo),
-            expand_proc_attr_macros: config.expand_proc_attr_macros(),
             load_out_dirs_from_check: config.run_build_scripts(None),
             proc_macro_server: if config.expand_proc_macros() {
                 config
@@ -519,7 +527,6 @@ fn shared_load_config_from_config(
             } else {
                 SharedAnalyzerProcMacroServerKey::None
             },
-            ignored_proc_macros,
         }),
         cargo,
         prefill_caches: config.prefill_caches(),
@@ -822,7 +829,13 @@ impl Drop for SharedAnalyzerRuntimeSession {
                 .session_overlays
                 .get(&self.id)
                 .is_some_and(|o| !o.files_by_path.is_empty())
-                || self.workspace_ids.iter().any(|id| id.0.strong_count() == 0)
+                || self.workspace_ids.iter().any(|id| {
+                    id.0.strong_count() == 0
+                        || world
+                            .loaded_workspaces
+                            .get(id)
+                            .is_some_and(|ws| ws.crates.len() > 1)
+                })
             {
                 return false;
             }
@@ -888,7 +901,11 @@ impl SharedAnalyzerRuntime {
         let (id, access, workspace_updates, workspace_update_pending) = world
             .lock()
             .expect("shared world mutex poisoned")
-            .register_session(view, Arc::clone(&view_generation));
+            .register_session(
+                view,
+                key.workspace_view.macros.clone(),
+                Arc::clone(&view_generation),
+            );
         let session = Arc::new(SharedAnalyzerRuntimeSession {
             world: Arc::clone(&world),
             processes: std::sync::atomic::AtomicUsize::new(config.load.processes),
@@ -2126,7 +2143,7 @@ struct LoadedWorkspace {
     load: Arc<SharedLoadConfig>,
     build_inputs: Arc<()>,
     immutable: Vec<vfs::loader::Entry>,
-    crates: FxHashMap<ide::Crate, Revision>,
+    crates: BTreeMap<workspace::MacroSelection, FxHashMap<ide::Crate, Revision>>,
     summary: WorkspaceSummary,
     root_path: String,
     workspace: ProjectWorkspace,
@@ -2223,13 +2240,7 @@ impl ProcMacroSource {
     }
 
     fn pending(&self, load: &SharedLoadConfig) -> Vec<ProcMacroLoad> {
-        collect_proc_macros(
-            &None,
-            self.paths.clone(),
-            &load.key.ignored_proc_macros,
-            load.macro_state(),
-            &|_| {},
-        )
+        collect_proc_macros(&None, self.paths.clone(), load.macro_state(), &|_| {})
     }
 }
 
@@ -2252,7 +2263,7 @@ struct MacroTarget {
 }
 
 pub(crate) struct SharedProcMacroLoadRequest {
-    workspaces: Vec<(MacroTarget, Arc<SharedLoadConfig>)>,
+    workspaces: Vec<MacroTarget>,
 }
 
 impl SharedProcMacroLoadRequest {
@@ -2260,12 +2271,11 @@ impl SharedProcMacroLoadRequest {
         let workspaces = self
             .workspaces
             .into_iter()
-            .map(|(target, load)| {
+            .map(|target| {
                 let source = &target.source;
                 let proc_macros = collect_proc_macros(
                     &source.server(),
                     source.paths.clone(),
-                    &load.key.ignored_proc_macros,
                     ProcMacroLoadState::Ready,
                     &|path| progress(path.to_string()),
                 );
@@ -2413,6 +2423,7 @@ impl SharedWorld {
     fn register_session(
         &mut self,
         view: &WorkspaceView,
+        macros: MacroSettings,
         generation: Arc<AtomicU64>,
     ) -> (
         u64,
@@ -2424,8 +2435,14 @@ impl SharedWorld {
         let id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = crossbeam_channel::bounded(1);
         let pending = Arc::new(AtomicBool::new(false));
-        self.session_overlays
-            .insert(id, ActiveSessionOverlay::default());
+        self.session_overlays.insert(
+            id,
+            ActiveSessionOverlay {
+                macros,
+                workspaces: view.workspaces.clone(),
+                ..Default::default()
+            },
+        );
         self.workspace_updates.insert(
             id,
             WorkspaceUpdate {
@@ -2484,6 +2501,11 @@ impl SharedWorld {
                 );
             }
         }
+        changed |= workspaces.iter().any(|id| {
+            self.loaded_workspaces.get(id).is_some_and(|ws| {
+                ws.crates.len() > 1 && self.macro_views(id, ws).len() != ws.crates.len()
+            })
+        });
         if changed {
             unused.retain(|&id| !self.loaded_workspaces.values().any(|ws| ws._vfs.exists(id)));
             let texts = unused.into_iter().map(|id| (id, None)).collect();
@@ -2591,7 +2613,7 @@ impl SharedWorld {
         let db = self.host.raw_database();
         let mut visible = self
             .loaded_workspaces_in(workspaces)
-            .flat_map(|ws| ws.crates.keys().copied())
+            .flat_map(|ws| ws.crates_for(&overlay.macros).keys().copied())
             .filter(|krate| !self.file_is_excluded(krate.data(db).root_file_id, excluded_paths))
             .collect::<rustc_hash::FxHashSet<_>>();
         visible.retain(|krate| !overlay.crates.contains_key(krate));

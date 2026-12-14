@@ -11,6 +11,7 @@ fn write_overlay_text(db: &mut dyn SourceDatabase, file: FileId, root: SourceRoo
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct ActiveSessionOverlay {
+    pub(super) macros: MacroSettings,
     pub(super) workspaces: Vec<WorkspaceId>,
     pub(super) open_files: BTreeSet<String>,
     pub(super) files_by_path: BTreeMap<String, ActiveOverlayFile>,
@@ -105,7 +106,11 @@ impl SharedAnalyzerRuntime {
             {
                 PreparedSessionOverlay::Update(files)
             } else {
-                let files = world.prepare_session_overlay_files(self.workspace_ids(), files)?;
+                let files = world.prepare_session_overlay_files(
+                    self.session_id(),
+                    self.workspace_ids(),
+                    files,
+                )?;
                 if !force_rebuild
                     && !world.session_overlay_changed(
                         self.session_id(),
@@ -303,6 +308,7 @@ impl SharedWorld {
             .map(|(key, file)| (key.clone(), file.overlay_file))
             .collect::<Vec<_>>();
         let mut overlay = ActiveSessionOverlay {
+            macros: old_overlay.macros,
             workspaces: workspaces.to_vec(),
             ..ActiveSessionOverlay::default()
         };
@@ -351,6 +357,7 @@ impl SharedWorld {
 
     fn prepare_session_overlay_files(
         &self,
+        session_id: u64,
         workspaces: &[WorkspaceId],
         files: Vec<(VfsPath, String, LineEndings)>,
     ) -> anyhow::Result<BTreeMap<String, PreparedOverlayFile>> {
@@ -366,6 +373,7 @@ impl SharedWorld {
             .collect::<BTreeMap<_, _>>();
         let mut required_files = BTreeMap::<String, (Option<FileId>, SourceRootId, VfsPath)>::new();
         let db = self.host.raw_database();
+        let settings = &self.session_overlays[&session_id].macros;
         let view_workspaces = self.loaded_workspaces_in(workspaces).collect::<Vec<_>>();
 
         for (key, (source_path, _, _, _)) in &open_files {
@@ -390,7 +398,7 @@ impl SharedWorld {
 
             let seed_crates = view_workspaces
                 .iter()
-                .flat_map(|ws| ws.crates.keys().copied())
+                .flat_map(|ws| ws.crates_for(settings).keys().copied())
                 .filter(|krate| {
                     self.source_root_for_file(krate.data(db).root_file_id).ok()
                         == Some(base_source_root)
@@ -400,7 +408,7 @@ impl SharedWorld {
                     let root_file = krate.data(db).root_file_id;
                     if !view_workspaces
                         .iter()
-                        .any(|workspace| workspace.crates.contains_key(&krate))
+                        .any(|workspace| workspace.crates_for(settings).contains_key(&krate))
                     {
                         continue;
                     }
@@ -470,7 +478,7 @@ impl SharedWorld {
 
         for &krate in self
             .loaded_workspaces_in(&overlay.workspaces)
-            .flat_map(|ws| ws.crates.keys())
+            .flat_map(|ws| ws.crates_for(&overlay.macros).keys())
         {
             let root_file = krate.data(db).root_file_id;
             let source_root_id = self.source_root_for_file(root_file)?;
@@ -566,7 +574,7 @@ impl SharedWorld {
             .collect::<Vec<_>>();
 
         for (session_id, workspaces, files) in overlays {
-            let files = self.prepare_session_overlay_files(&workspaces, files)?;
+            let files = self.prepare_session_overlay_files(session_id, &workspaces, files)?;
             self.sync_session_overlay(session_id, &workspaces, files, true)?;
         }
 

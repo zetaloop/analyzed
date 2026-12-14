@@ -37,7 +37,6 @@ pub fn load_workspace_change(
     ws: ProjectWorkspace,
     extra_env: &FxHashMap<String, Option<String>>,
     load_config: &LoadCargoConfig,
-    ignored_proc_macros: &[(Box<str>, Vec<Box<str>>)],
     proc_macro_server: Option<Result<ProcMacroClient, ProcMacroLoadingError>>,
     proc_macro_state: ProcMacroLoadState,
     mut allocate_file_id: impl FnMut(FileId, &VfsPath) -> FileId,
@@ -71,7 +70,6 @@ pub fn load_workspace_change(
     let proc_macros = collect_proc_macros(
         &proc_macro_server,
         proc_macro_paths.clone(),
-        ignored_proc_macros,
         proc_macro_state,
         &|_| {},
     );
@@ -139,7 +137,6 @@ fn log_proc_macro_server(
 pub fn collect_proc_macros(
     proc_macro_server: &Option<Result<ProcMacroClient, ProcMacroLoadingError>>,
     proc_macro_paths: ProcMacroPaths,
-    ignored_proc_macros: &[(Box<str>, Vec<Box<str>>)],
     state: ProcMacroLoadState,
     progress: &dyn Fn(&AbsPath),
 ) -> Vec<ProcMacroLoad> {
@@ -160,30 +157,15 @@ pub fn collect_proc_macros(
     proc_macro_paths
         .into_iter()
         .map(|(crate_id, dylib)| {
-            let proc_macros = dylib.map_or_else(Err, |(crate_name, path)| {
+            let proc_macros = dylib.map_or_else(Err, |(_, path)| {
                 progress(&path);
-                let ignored = ignored_proc_macros
-                    .iter()
-                    .find_map(|(name, macros)| {
-                        eq_ignore_underscore(name, &crate_name).then_some(macros)
-                    })
-                    .map_or(&[][..], Vec::as_slice);
                 server
                     .clone()
-                    .and_then(|server| load_proc_macro(server, &path, ignored))
+                    .and_then(|server| load_proc_macro(server, &path, &[]))
             });
             (crate_id, proc_macros)
         })
         .collect()
-}
-
-fn eq_ignore_underscore(s1: &str, s2: &str) -> bool {
-    s1.len() == s2.len()
-        && s1.as_bytes().iter().zip(s2.as_bytes()).all(|(c1, c2)| {
-            let c1_underscore = c1 == &b'_' || c1 == &b'-';
-            let c2_underscore = c2 == &b'_' || c2 == &b'-';
-            c1 == c2 || (c1_underscore && c2_underscore)
-        })
 }
 
 fn analyzed_file_id(

@@ -83,10 +83,8 @@ pub struct CargoConfigKey {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct WorkspaceLoadKey {
     pub cargo: CargoConfigKey,
-    pub expand_proc_attr_macros: bool,
     pub load_out_dirs_from_check: bool,
     pub proc_macro_server: ProcMacroServerKey,
-    pub ignored_proc_macros: Vec<(Box<str>, Vec<Box<str>>)>,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -98,6 +96,8 @@ pub enum ProcMacroServerKey {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct WorkspaceViewKey {
+    pub expand_proc_attr_macros: bool,
+    pub ignored_proc_macros: Vec<(Box<str>, Vec<Box<str>>)>,
     pub projects: Vec<String>,
     pub excluded_paths: Vec<String>,
 }

@@ -1,6 +1,87 @@
 use super::*;
 
+fn eq_ignore_underscore(s1: &str, s2: &str) -> bool {
+    s1.len() == s2.len()
+        && s1.as_bytes().iter().zip(s2.as_bytes()).all(|(c1, c2)| {
+            let c1_underscore = c1 == &b'_' || c1 == &b'-';
+            let c2_underscore = c2 == &b'_' || c2 == &b'-';
+            c1 == c2 || (c1_underscore && c2_underscore)
+        })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct MacroSelection {
+    no_attributes: BTreeSet<CrateBuilderId>,
+    disabled: BTreeMap<CrateBuilderId, Box<[Box<str>]>>,
+}
+
+impl LoadedWorkspace {
+    fn macro_settings(&self, settings: &MacroSettings) -> MacroSelection {
+        let mut active = MacroSelection::default();
+        if settings.expand_proc_attr_macros && settings.ignored_proc_macros.is_empty() {
+            return active;
+        }
+        for (id, result) in &self.input.proc_macros {
+            let Ok(macros) = result else { continue };
+            if !settings.expand_proc_attr_macros
+                && macros
+                    .iter()
+                    .any(|m| m.kind == load_cargo::ProcMacroKind::Attr)
+            {
+                active.no_attributes.insert(*id);
+            }
+            let (name, _) = self.input.proc_macro_source.paths[id]
+                .as_ref()
+                .expect("loaded macros have a library");
+            if let Some((_, ignored)) = settings
+                .ignored_proc_macros
+                .iter()
+                .find(|(krate, _)| eq_ignore_underscore(krate, name))
+            {
+                let disabled: Box<[_]> = macros
+                    .iter()
+                    .filter(|m| ignored.iter().any(|v| &**v == m.name.as_str()))
+                    .map(|m| m.name.as_str().into())
+                    .collect();
+                if !disabled.is_empty() {
+                    active.disabled.insert(*id, disabled);
+                }
+            }
+        }
+        active
+    }
+
+    pub(super) fn crates_for(&self, settings: &MacroSettings) -> &FxHashMap<ide::Crate, Revision> {
+        if self.crates.len() == 1 {
+            return self.crates.first_key_value().unwrap().1;
+        }
+        &self.crates[&self.macro_settings(settings)]
+    }
+}
+
 impl SharedWorld {
+    pub(super) fn macro_views(
+        &self,
+        id: &WorkspaceId,
+        ws: &LoadedWorkspace,
+    ) -> BTreeSet<MacroSelection> {
+        let mut views: BTreeSet<_> = self
+            .session_overlays
+            .values()
+            .filter(|o| o.workspaces.contains(id))
+            .map(|o| ws.macro_settings(&o.macros))
+            .collect();
+        if views.is_empty() {
+            views.insert(MacroSelection::default());
+        }
+        views
+    }
+
+    pub(super) fn needs_macro_view(&self, ids: &[WorkspaceId], settings: &MacroSettings) -> bool {
+        self.loaded_workspaces_in(ids)
+            .any(|ws| !ws.crates.contains_key(&ws.macro_settings(settings)))
+    }
+
     pub(super) fn proc_macro_clients(&self) -> Vec<Arc<ProcMacroClient>> {
         self.loaded_workspaces
             .values()
@@ -112,14 +193,11 @@ impl SharedWorld {
             };
             if ws.input.build_data_loaded && !ws.input.proc_macros_loaded {
                 let original = ws.input.proc_macro_source.clone();
-                workspaces.push((
-                    MacroTarget {
-                        id: id.clone(),
-                        source: original.clone(),
-                        original,
-                    },
-                    ws.load.clone(),
-                ));
+                workspaces.push(MacroTarget {
+                    id: id.clone(),
+                    source: original.clone(),
+                    original,
+                });
             }
         }
         if refresh {
@@ -148,14 +226,11 @@ impl SharedWorld {
                     client: Some(Ok(client.clone())),
                     ..(**original).clone()
                 });
-                workspaces.push((
-                    MacroTarget {
-                        id: id.clone(),
-                        original: original.clone(),
-                        source,
-                    },
-                    ws.load.clone(),
-                ));
+                workspaces.push(MacroTarget {
+                    id: id.clone(),
+                    original: original.clone(),
+                    source,
+                });
             }
         }
         (!workspaces.is_empty()).then_some(SharedProcMacroLoadRequest { workspaces })
@@ -256,7 +331,6 @@ impl SharedWorld {
             workspace,
             &config.load.cargo.extra_env,
             &load_config,
-            &config.load.key.ignored_proc_macros,
             source.server(),
             proc_macro_state,
             |_, path| base_file_ids.resolve(path_key(path)),
@@ -381,45 +455,41 @@ impl SharedWorld {
         let mut proc_macros = ProcMacrosBuilder::default();
         let mut workspace_crates = Vec::with_capacity(self.loaded_workspaces.len());
 
-        for ws in self.loaded_workspaces.values() {
-            let input = &ws.input;
-            let mut graph = input.crate_graph.clone();
-            let source = &input.proc_macro_source;
-            for (id, result) in &input.proc_macros {
-                let artifact = result.as_ref().map_err(Clone::clone).map(|macros| {
-                    let client = source
-                        .client
-                        .as_ref()
-                        .and_then(|c| c.as_ref().ok())
-                        .expect("loaded macros have a server");
-                    let (_, path) = source.paths[id]
-                        .as_ref()
-                        .expect("loaded macros have a library");
-                    let attributes = ws.load.key.expand_proc_attr_macros
-                        || !macros
-                            .iter()
-                            .any(|it| it.kind == load_cargo::ProcMacroKind::Attr);
-                    let disabled = macros
-                        .iter()
-                        .filter(|it| it.disabled)
-                        .map(|it| it.name.as_str().into())
-                        .collect();
-                    ide_db::base_db::ProcMacroLibrary {
-                        path: path.clone(),
-                        attributes,
-                        disabled,
-                        server: ide_db::base_db::ProcMacroServer::new(client),
-                    }
-                });
-                graph.set_proc_macro(*id, Some(triomphe::Arc::new(artifact)));
-            }
-            let crate_id_map = crate_graph.extend(graph, &mut ProcMacroPaths::default());
-            for (crate_id, proc_macro) in &input.proc_macros {
-                if let Some(crate_id) = crate_id_map.get(crate_id).copied() {
-                    proc_macros.insert(crate_id, proc_macro.clone());
+        for (workspace_id, ws) in &self.loaded_workspaces {
+            let mut variants = BTreeMap::new();
+            for settings in self.macro_views(workspace_id, ws) {
+                let input = &ws.input;
+                let mut graph = input.crate_graph.clone();
+                let source = &input.proc_macro_source;
+                let mut configured = input.proc_macros.clone();
+                for (id, result) in &mut configured {
+                    let artifact = result.as_mut().map_err(|err| err.clone()).map(|macros| {
+                        let client = source.client().expect("loaded macros have a server");
+                        let (_, path) = source.paths[&*id]
+                            .as_ref()
+                            .expect("loaded macros have a library");
+                        let disabled = settings.disabled.get(id).cloned().unwrap_or_default();
+                        for m in macros {
+                            m.disabled = disabled.iter().any(|v| &**v == m.name.as_str());
+                        }
+                        ide_db::base_db::ProcMacroLibrary {
+                            path: path.clone(),
+                            attributes: !settings.no_attributes.contains(id),
+                            disabled,
+                            server: ide_db::base_db::ProcMacroServer::new(client),
+                        }
+                    });
+                    graph.set_proc_macro(*id, Some(triomphe::Arc::new(artifact)));
                 }
+                let crate_id_map = crate_graph.extend(graph, &mut ProcMacroPaths::default());
+                for (crate_id, proc_macro) in configured {
+                    if let Some(crate_id) = crate_id_map.get(&crate_id).copied() {
+                        proc_macros.insert(crate_id, proc_macro);
+                    }
+                }
+                variants.insert(settings, crate_id_map);
             }
-            workspace_crates.push(crate_id_map);
+            workspace_crates.push(variants);
         }
 
         change.set_crate_graph(crate_graph);
@@ -454,24 +524,29 @@ impl SharedWorld {
         let mut dirty = FxHashMap::<WorkspaceId, rustc_hash::FxHashSet<FileId>>::default();
         for ((idx, workspace), builders) in self.loaded_workspaces.iter_mut().zip(workspace_crates)
         {
-            let crates: FxHashMap<_, _> = builders
-                .values()
-                .map(|id| {
-                    let krate = ids[id];
-                    (krate, db.crate_revision(krate))
-                })
-                .collect();
-            if crates != workspace.crates {
-                for krate in crates.keys().chain(workspace.crates.keys()) {
-                    if crates.get(krate) != workspace.crates.get(krate) {
-                        dirty
-                            .entry(idx.clone())
-                            .or_default()
-                            .insert(krate.data(db).root_file_id);
+            let mut variants = BTreeMap::new();
+            for (settings, builders) in builders {
+                let crates: FxHashMap<_, _> = builders
+                    .values()
+                    .map(|id| {
+                        let krate = ids[id];
+                        (krate, db.crate_revision(krate))
+                    })
+                    .collect();
+                let old = workspace.crates.remove(&settings).unwrap_or_default();
+                if crates != old {
+                    for krate in crates.keys().chain(old.keys()) {
+                        if crates.get(krate) != old.get(krate) {
+                            dirty
+                                .entry(idx.clone())
+                                .or_default()
+                                .insert(krate.data(db).root_file_id);
+                        }
                     }
                 }
-                workspace.crates = crates;
+                variants.insert(settings, crates);
             }
+            workspace.crates = variants;
             for &id in &changed_files {
                 if workspace._vfs.contains_file(id) {
                     dirty.entry(idx.clone()).or_default().insert(id);

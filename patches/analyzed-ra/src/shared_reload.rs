@@ -152,7 +152,9 @@ impl GlobalState {
             crate::shared_analyzer::shared_analyzer_context_from_config(&self.config),
             crate::shared_analyzer::shared_analyzer_context_from_config(&config),
         ) {
-            (Ok((old, _)), Ok((new, _))) => old.load != new.load,
+            (Ok((old, _)), Ok((new, _))) => {
+                old.load != new.load || old.workspace_view.macros != new.workspace_view.macros
+            }
             _ => true,
         };
         let _p = tracing::info_span!("GlobalState::update_configuration").entered();

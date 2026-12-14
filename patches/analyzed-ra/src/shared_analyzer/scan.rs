@@ -321,13 +321,7 @@ impl LoadedWorkspace {
             &load.cargo.extra_env,
         );
         let state = load.macro_state();
-        let mut macros = collect_proc_macros(
-            &None,
-            paths.clone(),
-            &load.key.ignored_proc_macros,
-            state,
-            &|_| {},
-        );
+        let mut macros = collect_proc_macros(&None, paths.clone(), state, &|_| {});
         let previous: FxHashMap<_, _> = self
             .input
             .proc_macros

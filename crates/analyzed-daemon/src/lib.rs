@@ -403,6 +403,8 @@ fn backend_key_from_shared(key: ra_ap_rust_analyzer::SharedAnalyzerBackendKey) -
     BackendKey {
         load: load_key_from_shared(Arc::unwrap_or_clone(key.load)),
         workspace_view: WorkspaceViewKey {
+            expand_proc_attr_macros: key.workspace_view.macros.expand_proc_attr_macros,
+            ignored_proc_macros: key.workspace_view.macros.ignored_proc_macros,
             projects: key.workspace_view.projects,
             excluded_paths: key.workspace_view.excluded_paths,
         },
@@ -463,7 +465,6 @@ fn cargo_config_key_from_shared(
 fn load_key_from_shared(key: ra_ap_rust_analyzer::SharedAnalyzerLoadKey) -> WorkspaceLoadKey {
     WorkspaceLoadKey {
         cargo: cargo_config_key_from_shared(key.cargo),
-        expand_proc_attr_macros: key.expand_proc_attr_macros,
         load_out_dirs_from_check: key.load_out_dirs_from_check,
         proc_macro_server: match key.proc_macro_server {
             ra_ap_rust_analyzer::SharedAnalyzerProcMacroServerKey::None => ProcMacroServerKey::None,
@@ -474,6 +475,5 @@ fn load_key_from_shared(key: ra_ap_rust_analyzer::SharedAnalyzerLoadKey) -> Work
                 ProcMacroServerKey::Explicit(path)
             }
         },
-        ignored_proc_macros: key.ignored_proc_macros,
     }
 }

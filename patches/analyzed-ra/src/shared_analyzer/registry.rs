@@ -124,6 +124,19 @@ impl SharedAnalyzerRegistry {
             reload_operation,
             workspaces,
         );
+        let runtime = &session.runtime.session;
+        if runtime
+            .world
+            .lock()
+            .unwrap()
+            .needs_macro_view(&runtime.workspace_ids, &key.workspace_view.macros)
+        {
+            let _writer = runtime.access.write(&runtime.world, None);
+            let mut world = runtime.world.lock().unwrap();
+            if world.needs_macro_view(&runtime.workspace_ids, &key.workspace_view.macros) {
+                world.apply_base_inputs(Vec::new(), Default::default())?;
+            }
+        }
         self.state()?
             .views
             .entry(key)
