@@ -368,7 +368,7 @@ impl GlobalState {
                 self.shared.bind_loader(&mut self.loader);
                 self.listen_workspace_updates();
             }
-            self.workspace_adoption = (*adopted && !self.build_data_adoption)
+            self.workspace_adoption = (*adopted && runtime_changed)
                 .then(|| {
                     workspaces
                         .iter()
@@ -625,9 +625,13 @@ impl GlobalState {
 
     pub(crate) fn fetch_build_data(&mut self, cause: Cause) {
         if let Some(workspaces) = self.workspace_adoption.take() {
-            self.build_data_adoption = true;
             self.workspaces = workspaces;
             self.build_deps_changed = false;
+            self.build_data_adoption = !self.shared.build_data_pending();
+        } else {
+            self.build_data_adoption = false;
+        }
+        if self.build_data_adoption {
             let workspaces = Arc::clone(&self.workspaces);
             let build_scripts = workspaces
                 .iter()
@@ -647,7 +651,6 @@ impl GlobalState {
             });
             return;
         }
-        self.build_data_adoption = false;
         if !self.reload_pending {
             match self.shared.begin_normal_operation() {
                 Ok(true) => {}

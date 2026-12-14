@@ -778,11 +778,13 @@ impl SharedAnalyzerRuntimeSession {
     }
 
     fn cancel_operations(&self, registry: &SharedAnalyzerRegistry) {
+        let mut interrupted = false;
         for slot in [&self.reload, &self.next_reload, &self.rebuild] {
             if let Ok(mut slot) = slot.lock()
                 && let Some(operation) = slot.take()
                 && !operation.finished()
             {
+                interrupted |= operation.turn_ready();
                 registry.cancel_operation(&self.registry_lease.key, &operation);
             }
         }
@@ -790,7 +792,20 @@ impl SharedAnalyzerRuntimeSession {
             && let Some(operation) = normal.take()
             && !operation.finished()
         {
-            registry.finish_normal_operation(&self.registry_lease.key, &operation);
+            interrupted |= registry.finish_normal_operation(&self.registry_lease.key, &operation);
+        }
+        if interrupted && let Ok(world) = self.world.lock() {
+            let pending = self
+                .workspace_ids
+                .iter()
+                .filter(|id| {
+                    world.loaded_workspaces.get(*id).is_some_and(|ws| {
+                        !ws.input.build_data_loaded || !ws.input.proc_macros_loaded
+                    })
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            world.notify_workspace_updates(self.id, &pending);
         }
     }
 }
