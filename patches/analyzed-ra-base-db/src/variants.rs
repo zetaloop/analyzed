@@ -83,8 +83,10 @@ impl CrateBuilder {
         if !shared_root && let [only] = candidates {
             return Slot::Update(*only);
         }
+        let mut expired = None;
         for &krate in candidates {
-            if krate.data(db) == data
+            let current = krate.data(db);
+            if current == data
                 && krate.extra_data(db) == &self.extra
                 && krate.cfg_options(db) == &self.cfg_options
                 && krate.env(db) == &self.env
@@ -92,10 +94,16 @@ impl CrateBuilder {
             {
                 return Slot::Exact(krate);
             }
+            // A retired pool can never supply an exact match for another live variant.
+            if let Some(Ok(library)) = current.proc_macro.as_deref()
+                && library.server.0.strong_count() == 0
+            {
+                expired = Some(krate);
+            }
         }
         if !shared_root && let Some(&old) = candidates.first() {
             return Slot::Update(old);
         }
-        Slot::New
+        expired.map_or(Slot::New, Slot::Update)
     }
 }
