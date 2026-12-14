@@ -56,6 +56,7 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
         source.select(item("FlycheckActor::check_command").call("path"))?
             .forward("project_model::Environment::tool_path", &["&self.runtime.environment", "&cargo_options.extra_env"])?;
         source.select(item("FlycheckActor::check_command").call("std::env::var_os"))?.forward("project_model::Environment::var_os", &["&self.runtime.environment"])?;
+        source.select(item("FlycheckActor::check_command").call("contains_key"))?.set_value("project_model::Environment::contains_key(&cargo_options.extra_env, \"RUSTUP_TOOLCHAIN\")")?;
         source.select(root())?.mount_module("mod process", "flycheck/process.rs")?;
         source.select(item("CheckMessage"))?.add_attribute("#[derive(Clone)]")?;
         let parameter="runtime: crate::shared_analyzer::SharedAnalyzerRuntimeWeak";
@@ -272,6 +273,11 @@ fn patch_root_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
 }
 
 fn patch_config_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(item("Config::check_extra_env").call("extend"))?
+        .set_value(
+            "project_model::Environment::extend(&mut extra_env, self.check_extraEnv(source_root))",
+        )?;
     source
         .select(item("Config"))?
         .add_field("pub(crate) user_config_dir: Option<AbsPathBuf>")?;

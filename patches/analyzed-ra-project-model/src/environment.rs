@@ -11,6 +11,7 @@ use std::{
 use rustc_hash::FxHashMap;
 
 type Changes = BTreeMap<OsString, Option<OsString>>;
+type Overrides = FxHashMap<String, Option<String>>;
 
 // Keep the difference from the daemon's environment. None removes a variable,
 // including from commands rebuilt by cargo_metadata.
@@ -52,7 +53,7 @@ impl Environment {
         self.0.iter().flat_map(|map| map.iter())
     }
 
-    pub fn with_overrides(&self, overrides: &FxHashMap<String, Option<String>>) -> Self {
+    pub fn with_overrides(&self, overrides: &Overrides) -> Self {
         let mut env = self.clone();
         for (key, value) in overrides {
             env.set(key, value.as_deref());
@@ -82,22 +83,36 @@ impl Environment {
         }
     }
 
-    pub fn get(
-        &self,
-        overrides: &FxHashMap<String, Option<String>>,
-        key: &str,
-    ) -> Option<OsString> {
-        match overrides.get(key) {
+    pub(crate) fn lookup<'a>(overrides: &'a Overrides, key: &str) -> Option<&'a Option<String>> {
+        if cfg!(windows) {
+            overrides
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v)
+        } else {
+            overrides.get(key)
+        }
+    }
+
+    pub fn contains_key(overrides: &Overrides, key: &str) -> bool {
+        Self::lookup(overrides, key).is_some()
+    }
+
+    pub fn extend(base: &mut Overrides, overrides: &Overrides) {
+        if cfg!(windows) {
+            base.retain(|key, _| !Self::contains_key(overrides, key));
+        }
+        base.extend(overrides.clone());
+    }
+
+    pub fn get(&self, overrides: &Overrides, key: &str) -> Option<OsString> {
+        match Self::lookup(overrides, key) {
             Some(v) => v.as_ref().map(OsString::from),
             None => self.var_os(key),
         }
     }
 
-    pub(crate) fn var(
-        &self,
-        overrides: &FxHashMap<String, Option<String>>,
-        key: &str,
-    ) -> Result<String, env::VarError> {
+    pub(crate) fn var(&self, overrides: &Overrides, key: &str) -> Result<String, env::VarError> {
         self.get(overrides, key)
             .ok_or(env::VarError::NotPresent)?
             .into_string()

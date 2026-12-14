@@ -2346,7 +2346,7 @@ fn proc_macro_spawn_key(
             env.set(key, Some(value));
         }
         if let Some(root) = workspace.sysroot.root()
-            && !config.extra_env.contains_key("RUSTUP_TOOLCHAIN")
+            && !project_model::Environment::contains_key(&config.extra_env, "RUSTUP_TOOLCHAIN")
             && env.var_os("RUSTUP_TOOLCHAIN").is_none()
         {
             env.set("RUSTUP_TOOLCHAIN", Some(root.as_str()));

@@ -43,6 +43,9 @@ pub(super) fn patch(sources: &mut Sources) -> Result<()> {
                 .select(item(method).call("var_os"))?
                 .forward("crate::Environment::var_os", &["&self.environment"])?;
         }
+        source
+            .select(item("Sysroot::tool").call("contains_key"))?
+            .forward("crate::Environment::contains_key", &[])?;
         source.select(root().import("env"))?.remove()?;
         source
             .select(item("Sysroot::tool"))?
