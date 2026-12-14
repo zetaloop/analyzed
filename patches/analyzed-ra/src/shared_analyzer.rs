@@ -2156,7 +2156,8 @@ impl MacroPool {
         let (path, toolchain, env) = key;
         let client = Arc::new(
             ProcMacroClient::spawn(path, env.changes(), toolchain.as_ref(), processes)
-                .map_err(proc_macro_loading_error)?,
+                .map_err(proc_macro_loading_error)?
+                .scoped(),
         );
         pools.push(Self {
             key: key.clone(),
