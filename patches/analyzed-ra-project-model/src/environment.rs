@@ -52,6 +52,14 @@ impl Environment {
         self.0.iter().flat_map(|map| map.iter())
     }
 
+    pub fn with_overrides(&self, overrides: &FxHashMap<String, Option<String>>) -> Self {
+        let mut env = self.clone();
+        for (key, value) in overrides {
+            env.set(key, value.as_deref());
+        }
+        env
+    }
+
     pub fn set(&mut self, key: &str, value: Option<&str>) {
         let key = name(key.as_ref());
         let value = value.map(OsString::from);

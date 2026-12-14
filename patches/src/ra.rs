@@ -286,7 +286,7 @@ fn patch_config_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         .add_field("environment: Default::default()")?;
     source
         .select(item("Config::cargo").record("CargoConfig"))?
-        .add_field("environment: self.environment.clone()")?;
+        .add_field("environment: self.environment.with_overrides(self.extra_env(source_root))")?;
     for function in [
         "generate_package_json_config",
         "generate_config_documentation",

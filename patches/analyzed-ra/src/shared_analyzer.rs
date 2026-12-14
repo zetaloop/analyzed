@@ -2397,9 +2397,6 @@ fn proc_macro_spawn_key(
     };
 
     let mut env = config.environment.clone();
-    for (key, value) in &config.extra_env {
-        env.set(key, value.as_deref());
-    }
     if let ProjectWorkspaceKind::Cargo { cargo, .. }
     | ProjectWorkspaceKind::DetachedFile {
         cargo: Some((cargo, ..)),
