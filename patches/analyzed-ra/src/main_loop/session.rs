@@ -378,7 +378,7 @@ pub(crate) fn discover_tests(
     + 'static,
 ) -> impl FnOnce(Sender<super::Task>) + Send + std::panic::UnwindSafe + 'static {
     move |sender| {
-        let Ok(snapshot) = snapshot.activate() else {
+        let Ok(snapshot) = snapshot.activate(false) else {
             return;
         };
         let replay = snapshot.replay();
@@ -405,7 +405,7 @@ pub(crate) fn check_if_indexed(
     + 'static,
 ) -> impl FnOnce(Sender<super::Task>) + Send + std::panic::UnwindSafe + 'static {
     move |sender| {
-        let Ok(snapshot) = snapshot.activate() else {
+        let Ok(snapshot) = snapshot.activate(false) else {
             return;
         };
         let replay = snapshot.replay();
@@ -465,7 +465,7 @@ pub(crate) fn fetch_native_diagnostics(
     kind: super::NativeDiagnosticsFetchKind,
 ) -> Vec<(FileId, Vec<lsp_types::Diagnostic>)> {
     let semantic = matches!(kind, super::NativeDiagnosticsFetchKind::Semantic);
-    let Ok(mut snapshot) = pending.0.activate() else {
+    let Ok(mut snapshot) = pending.0.activate(false) else {
         return Vec::new();
     };
     loop {

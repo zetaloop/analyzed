@@ -3,13 +3,16 @@ use crate::{
     shared_global_state::PendingGlobalStateSnapshot,
 };
 
-pub(crate) fn on_with_thread_intent(
+pub(crate) fn on_with_thread_intent<const RUSTFMT: bool>(
     world: PendingGlobalStateSnapshot,
     request: lsp_server::Request,
     f: impl FnOnce(ide::Cancellable<GlobalStateSnapshot>) -> Task,
 ) -> impl FnOnce() -> Task {
     move || {
-        let world = world.activate();
+        let world = world.activate(RUSTFMT);
+        if RUSTFMT {
+            return f(world);
+        }
         let snapshot = world
             .as_ref()
             .ok()

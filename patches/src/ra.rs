@@ -1055,7 +1055,7 @@ fn patch_dispatch_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         .select(callback.clone().call("f"))?
         .wrap("{ let world = world?; _ }")?;
     source.select(callback)?.wrap(
-        "crate::handlers::dispatch::shared_dispatch::on_with_thread_intent(world, req.clone(), _)",
+        "crate::handlers::dispatch::shared_dispatch::on_with_thread_intent::<RUSTFMT>(world, req.clone(), _)",
     )?;
     Ok(())
 }
@@ -1068,6 +1068,23 @@ fn patch_request_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         .select(item("handle_run_test").call("CargoTestHandle::new"))?
         .add_argument("&ws.sysroot")?;
     let format = item("run_rustfmt");
+    for method in ["handle_formatting", "handle_range_formatting"] {
+        source
+            .select(item(method).call("run_rustfmt").argument("snap"))?
+            .set_value("snap")?;
+    }
+    source
+        .select(format.clone().parameter("snap"))?
+        .set_type("GlobalStateSnapshot")?;
+    source
+        .select(format.clone().parameter("snap"))?
+        .set_binding("snapshot")?;
+    source
+        .select(format.clone().body())?
+        .wrap("{ let snap = &snapshot; _ }")?;
+    source
+        .select(format.clone().call("spawn"))?
+        .wrap("{ drop(snapshot); _ }")?;
     source.select(format.clone().call("path"))?.forward(
         "project_model::Environment::tool_path",
         &[

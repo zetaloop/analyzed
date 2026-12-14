@@ -31,8 +31,8 @@ impl Clone for PendingGlobalStateSnapshot {
 }
 
 impl PendingGlobalStateSnapshot {
-    pub(crate) fn activate(&self) -> ide::Cancellable<GlobalStateSnapshot> {
-        Ok((self.snapshot.0)(self.analysis.activate()?))
+    pub(crate) fn activate(&self, foreground: bool) -> ide::Cancellable<GlobalStateSnapshot> {
+        Ok((self.snapshot.0)(self.analysis.activate(foreground)?))
     }
 }
 

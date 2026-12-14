@@ -707,14 +707,14 @@ pub(crate) struct SharedAnalyzerPendingAnalysis {
 }
 
 impl SharedAnalyzerPendingAnalysis {
-    pub(crate) fn activate(&self) -> ide::Cancellable<Analysis> {
-        self.runtime.try_analysis(false)
+    pub(crate) fn activate(&self, foreground: bool) -> ide::Cancellable<Analysis> {
+        self.runtime.try_analysis(foreground)
     }
 
     pub(crate) fn activate_snapshot(
         &self,
     ) -> ide::Cancellable<(Analysis, SharedAnalyzerSnapshotToken)> {
-        let analysis = self.activate()?;
+        let analysis = self.activate(false)?;
         let snapshot = self.runtime.snapshot_token(&analysis);
         Ok((analysis, snapshot))
     }

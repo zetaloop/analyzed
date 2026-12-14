@@ -94,7 +94,7 @@ pub(crate) fn activate_flycheck<F>(
 where
     F: FnOnce(GlobalStateSnapshot) -> ide::Cancellable<()> + Send + 'static,
 {
-    AssertUnwindSafe(move || f(world.activate()?))
+    AssertUnwindSafe(move || f(world.activate(false)?))
 }
 
 pub(crate) fn select_flycheck_per_workspace<F>(
@@ -105,7 +105,7 @@ where
     F: Fn(FlycheckSelectionWorld) -> ide::Cancellable<()> + Send + 'static,
 {
     AssertUnwindSafe(move || {
-        let mut snapshot = world.activate()?;
+        let mut snapshot = world.activate(false)?;
         loop {
             let replay = AssertUnwindSafe(snapshot.replay());
             let (world, selection) = FlycheckSelectionWorld::new(snapshot);
