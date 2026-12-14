@@ -34,6 +34,42 @@ struct State {
 
 static RUNNING: LazyLock<Mutex<Vec<Weak<Running>>>> = LazyLock::new(Mutex::default);
 
+pub(super) fn cargo_version(
+    config: &super::FlycheckConfig,
+    env: &project_model::Environment,
+    version: Option<semver::Version>,
+) -> std::cell::OnceCell<Option<semver::Version>> {
+    if let super::FlycheckConfig::Automatic { cargo_options, .. } = config
+        && cargo_options
+            .target_tuples
+            .iter()
+            .any(|target| target.ends_with(".json"))
+        && env.with_overrides(&cargo_options.extra_env) != *env
+    {
+        std::cell::OnceCell::new()
+    } else {
+        version.into()
+    }
+}
+
+impl super::FlycheckActor {
+    pub(super) fn cargo_version(&self, options: &super::CargoOptions) -> Option<&semver::Version> {
+        self.toolchain_version
+            .get_or_init(|| {
+                let manifest =
+                    project_model::ManifestPath::try_from(self.manifest_path.clone()?).ok()?;
+                self.runtime
+                    .environment
+                    .cargo_version(&manifest, self.sysroot_root.clone(), &options.extra_env)
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, "failed to query Cargo for flycheck");
+                        None
+                    })
+            })
+            .as_ref()
+    }
+}
+
 pub(super) struct Subscription {
     run: Arc<Running>,
     id: u64,

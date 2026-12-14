@@ -12,6 +12,9 @@ pub(super) fn patch(sources: &mut Sources) -> Result<()> {
         source.select(root())?.mount_module("mod tools", "tools.rs")
     })?;
     sources.edit("src/sysroot.rs", |source| {
+        source
+            .select(item("Sysroot").field("root"))?
+            .set_visibility("pub(crate)")?;
         let env = "environment: &crate::Environment";
         for (name, ty, init) in [
             (

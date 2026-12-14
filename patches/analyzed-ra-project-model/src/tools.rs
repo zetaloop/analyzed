@@ -6,6 +6,20 @@ use rustc_hash::FxHashMap;
 use toolchain::Tool;
 
 impl Environment {
+    pub fn cargo_version(
+        &self,
+        manifest: &crate::ManifestPath,
+        root: Option<paths::AbsPathBuf>,
+        overrides: &FxHashMap<String, Option<String>>,
+    ) -> anyhow::Result<Option<semver::Version>> {
+        use crate::toolchain_info::{QueryConfig, version};
+
+        let mut sysroot = Sysroot::empty();
+        sysroot.root = root;
+        sysroot.environment = self.clone();
+        version::get(QueryConfig::Cargo(&sysroot, manifest, &None), overrides)
+    }
+
     pub fn tool_path(
         &self,
         extra_env: &FxHashMap<String, Option<String>>,

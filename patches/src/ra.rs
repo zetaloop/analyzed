@@ -65,6 +65,9 @@ pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
         source.select(item("FlycheckActor::new"))?.add_parameter(parameter)?;
         source.select(item("FlycheckActor"))?.add_field(parameter)?;
         source.select(item("FlycheckActor::new").record("FlycheckActor"))?.add_field("runtime")?;
+        source.select(item("FlycheckActor").field("toolchain_version"))?.set_type("std::cell::OnceCell<Option<semver::Version>>")?;
+        source.select(item("FlycheckActor::new"))?.wrap("{ let toolchain_version = process::cargo_version(&config, &runtime.environment, toolchain_version); _ }")?;
+        source.select(item("FlycheckActor::check_command").call("apply_on_command").argument("toolchain_version"))?.set_value("self.cargo_version(cargo_options)")?;
         source.select(item("FlycheckActor").field("command_handle"))?.set_type("Option<process::Subscription>")?;
         source.select(item("FlycheckActor::run").call("CommandHandle::spawn"))?.forward("process::Subscription::spawn",&["&self.runtime.environment", "self.runtime.check_inputs(&self.root, self.config.invocation_strategy() == InvocationStrategy::Once, saved_file.is_some())"])?;
         Ok(())
