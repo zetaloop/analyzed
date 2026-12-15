@@ -262,18 +262,19 @@ impl SharedWorld {
         Ok(true)
     }
 
-    fn inputs_changed(&mut self, affected: impl Fn(&Self, &WorkspaceUpdate) -> bool) {
+    fn inputs_changed(
+        &mut self,
+        affected: impl Fn(&Self, &WorkspaceUpdate, &MacroSettings) -> bool,
+    ) {
         ide_db::gc::changed();
         for overlay in self.session_overlays.values_mut() {
             overlay.view.take();
         }
-        for view in self
-            .workspace_updates
-            .values()
-            .filter(|view| affected(self, view))
-        {
-            view.generation.fetch_add(1, Ordering::SeqCst);
-            _ = view.sender.try_send(());
+        for (id, view) in &self.workspace_updates {
+            if affected(self, view, &self.session_overlays[id].macros) {
+                view.generation.fetch_add(1, Ordering::SeqCst);
+                _ = view.sender.try_send(());
+            }
         }
     }
 
@@ -521,10 +522,11 @@ impl SharedWorld {
         self.apply_source_roots(roots);
         let ids = self.apply_crate_graph(change);
         let db = self.host.raw_database();
-        let mut dirty = FxHashMap::<WorkspaceId, rustc_hash::FxHashSet<FileId>>::default();
+        let mut dirty = FxHashMap::default();
         for ((idx, workspace), builders) in self.loaded_workspaces.iter_mut().zip(workspace_crates)
         {
             let mut variants = BTreeMap::new();
+            let mut changed_roots = BTreeMap::new();
             for (settings, builders) in builders {
                 let crates: FxHashMap<_, _> = builders
                     .values()
@@ -535,34 +537,35 @@ impl SharedWorld {
                     .collect();
                 let old = workspace.crates.remove(&settings).unwrap_or_default();
                 if crates != old {
-                    for krate in crates.keys().chain(old.keys()) {
-                        if crates.get(krate) != old.get(krate) {
-                            dirty
-                                .entry(idx.clone())
-                                .or_default()
-                                .insert(krate.data(db).root_file_id);
-                        }
-                    }
+                    let roots = crates
+                        .keys()
+                        .chain(old.keys())
+                        .filter(|krate| crates.get(krate) != old.get(krate))
+                        .map(|krate| krate.data(db).root_file_id)
+                        .collect::<rustc_hash::FxHashSet<_>>();
+                    changed_roots.insert(settings.clone(), roots);
                 }
                 variants.insert(settings, crates);
             }
             workspace.crates = variants;
-            for &id in &changed_files {
-                if workspace._vfs.contains_file(id) {
-                    dirty.entry(idx.clone()).or_default().insert(id);
-                }
+            if !changed_roots.is_empty() {
+                dirty.insert(idx.clone(), changed_roots);
             }
         }
         self.refresh_base_inputs();
         self.recone_session_overlays()?;
-        self.inputs_changed(|world, view| {
+        self.inputs_changed(|world, view, macros| {
+            let visible = |&id: &FileId| !world.file_is_excluded(id, &view.excluded_paths);
             view.workspaces.iter().map(WorkspaceId::new).any(|i| {
+                let workspace = &world.loaded_workspaces[&i];
                 parents_changed.contains(&i)
-                    || dirty.get(&i).is_some_and(|files| {
-                        files
-                            .iter()
-                            .any(|&id| !world.file_is_excluded(id, &view.excluded_paths))
-                    })
+                    || changed_files
+                        .iter()
+                        .any(|id| workspace._vfs.contains_file(*id) && visible(id))
+                    || dirty
+                        .get(&i)
+                        .and_then(|roots| roots.get(&workspace.macro_settings(macros)))
+                        .is_some_and(|roots| roots.iter().any(visible))
             })
         });
         Ok(())
@@ -684,7 +687,7 @@ impl SharedWorld {
             {
                 self.recone_session_overlays()?;
             }
-            self.inputs_changed(|_, view| {
+            self.inputs_changed(|_, view, _| {
                 view.workspaces
                     .iter()
                     .any(|ws| changed_workspaces.contains(&WorkspaceId::new(ws)))
