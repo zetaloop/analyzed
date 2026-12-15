@@ -17,3 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 stdx = { version = "=0.0.370", package = "ra_ap_stdx" }
 daemn = "0.2.0"
+
+[dev-dependencies]
+url = "2.5.9"
+xshell = "0.2.7"

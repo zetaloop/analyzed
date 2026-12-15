@@ -160,13 +160,29 @@ fn build(sh: &Shell, target: &Target, training_dir: Option<PathBuf>) -> anyhow::
         training_dir.display()
     );
 
-    cargo(&["pgo", "build", "--"]).run()?;
+    cargo(&[
+        "pgo",
+        "build",
+        "--",
+        "--bin",
+        "analyzed",
+        "-p",
+        "analyzed-daemon",
+        "--example",
+        "editing",
+    ])
+    .run()?;
     let server_path = &target.server_path;
     cmd!(
         sh,
         "{server_path} analysis-stats -q --run-all-ide-things {training_dir}"
     )
     .run()?;
+    let editing = server_path
+        .with_file_name("examples")
+        .join("editing")
+        .with_extension(server_path.extension().unwrap_or_default());
+    cmd!(sh, "{editing}").run()?;
     cargo(&["pgo", "optimize", "--"]).run()?;
     Ok(())
 }

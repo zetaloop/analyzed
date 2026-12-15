@@ -39,6 +39,8 @@ dependencies = [
  "ra_ap_stdx",
  "serde",
  "serde_json",
+ "url",
+ "xshell",
 ]
 
 [[package]]
