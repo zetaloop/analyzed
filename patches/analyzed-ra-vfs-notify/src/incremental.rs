@@ -8,6 +8,88 @@ use std::{
 };
 use vfs::loader::{self, Entry, LoadingProgress};
 
+#[derive(Default)]
+pub(super) struct Watches {
+    roots: BTreeSet<PathBuf>,
+    #[cfg(target_os = "macos")]
+    targets: std::collections::BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+}
+
+impl Watches {
+    pub(super) fn watch(&mut self, path: &Path, install: impl FnOnce(&Path) -> bool) {
+        if self.roots.contains(path) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // FSEvents reports canonical paths even when a watch used a symlink.
+            let Some(target) = log_notify_error(path.canonicalize().map_err(notify::Error::io))
+            else {
+                return;
+            };
+            if !self.targets.contains_key(&target) && !install(&target) {
+                return;
+            }
+            self.targets
+                .entry(target)
+                .or_default()
+                .insert(path.to_owned());
+        }
+        #[cfg(not(target_os = "macos"))]
+        if !install(path) {
+            return;
+        }
+        self.roots.insert(path.to_owned());
+    }
+
+    pub(super) fn paths(
+        &self,
+        paths: impl Iterator<Item = PathBuf>,
+    ) -> impl Iterator<Item = PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut logical = BTreeSet::new();
+            for path in paths {
+                for prefix in path.ancestors() {
+                    if let Some(roots) = self.targets.get(prefix) {
+                        if prefix == path {
+                            logical.extend(roots.iter().cloned());
+                        } else {
+                            let suffix = path.strip_prefix(prefix).unwrap();
+                            logical.extend(roots.iter().map(|root| root.join(suffix)));
+                        }
+                    }
+                }
+            }
+            logical.into_iter()
+        }
+        #[cfg(not(target_os = "macos"))]
+        paths
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Path) -> bool, mut remove: impl FnMut(&Path)) {
+        #[cfg(target_os = "macos")]
+        {
+            self.roots.retain(|path| keep(path));
+            self.targets.retain(|target, roots| {
+                roots.retain(|root| self.roots.contains(root));
+                if roots.is_empty() {
+                    remove(target);
+                }
+                !roots.is_empty()
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.roots.retain(|path| {
+            let needed = keep(path);
+            if !needed {
+                remove(path);
+            }
+            needed
+        });
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Update {
     load: Vec<Entry>,
@@ -94,17 +176,6 @@ impl NotifyActor {
     ) -> Vec<(AbsPathBuf, Option<Vec<u8>>)> {
         Self::scan(watch, entry, do_watch, progress, &|_| true, read)
     }
-    pub(super) fn record_watch(
-        installed: &mut Option<BTreeSet<PathBuf>>,
-        path: &Path,
-        result: Option<()>,
-    ) {
-        if let Some(installed) = installed
-            && result.is_some()
-        {
-            installed.insert(path.to_owned());
-        }
-    }
     pub(super) fn update(&mut self, update: Update) {
         let Update {
             load,
@@ -113,7 +184,6 @@ impl NotifyActor {
             existing,
             version,
         } = update;
-        let installed = self.installed.get_or_insert_with(BTreeSet::new);
         let previous: Vec<_> = self
             .watched_dir_entries
             .iter()
@@ -125,7 +195,7 @@ impl NotifyActor {
                     .cloned()
                     .map(|p| Entry::Files(vec![p])),
             )
-            .filter(|s| installed.contains(root(s).as_ref() as &Path))
+            .filter(|s| self.installed.roots.contains(root(s).as_ref() as &Path))
             .collect();
         baseline.extend_from_slice(&previous);
         let watch: Vec<_> = watch.into_iter().flat_map(split).collect();
@@ -151,13 +221,14 @@ impl NotifyActor {
                 .any(|s| root(s) == path || s.contains_file(path) || s.contains_dir(path))
         };
         self.seen_paths.retain(|p| keep(p));
-        self.installed.as_mut().unwrap().retain(|path| {
-            let needed = Utf8Path::from_path(path).is_some_and(|p| keep(AbsPath::assert(p)));
-            if !needed && let Some((watcher, _)) = &mut self.watcher {
-                log_notify_error(watcher.unwatch(path));
-            }
-            needed
-        });
+        self.installed.retain(
+            |path| Utf8Path::from_path(path).is_some_and(|p| keep(AbsPath::assert(p))),
+            |path| {
+                if let Some((watcher, _)) = &mut self.watcher {
+                    log_notify_error(watcher.unwatch(path));
+                }
+            },
+        );
         if watch.is_empty() {
             self.watcher = None;
         }
