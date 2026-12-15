@@ -109,10 +109,6 @@ pub fn load_workspace_change(
     })
 }
 
-pub fn workspace_source_root_config(workspace: &ProjectWorkspace) -> SourceRootConfig {
-    ProjectFolders::new(std::slice::from_ref(workspace), &[], None).source_root_config
-}
-
 pub fn source_root_for_path(config: &SourceRootConfig, path: &VfsPath) -> Option<bool> {
     config
         .fsc

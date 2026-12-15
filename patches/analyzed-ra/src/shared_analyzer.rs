@@ -45,7 +45,7 @@ use ide_db::{
 };
 use load_cargo::{
     LoadCargoConfig, ProcMacroLoad, ProcMacroLoadState, ProcMacroServerChoice, SourceRootConfig,
-    collect_proc_macros, load_workspace_change, source_root_for_path, workspace_source_root_config,
+    collect_proc_macros, load_workspace_change, source_root_for_path,
 };
 use lsp_types::Uri;
 use proc_macro_api::client::ProcMacroClient;
@@ -2023,6 +2023,8 @@ struct LoadedWorkspaceFiles {
     files_by_id: BTreeMap<FileId, LoadedWorkspaceFile>,
     file_ids_by_path: BTreeMap<Arc<str>, FileId>,
     minicore_files: Vec<FileId>,
+    // Only files added after the metadata scan can leave the load when build outputs change.
+    additional: BTreeSet<FileId>,
 }
 
 impl LoadedWorkspaceFiles {
@@ -2058,6 +2060,13 @@ impl LoadedWorkspaceFiles {
         if let Some(file) = self.files_by_id.get_mut(&file_id) {
             file.exists = exists;
         }
+    }
+
+    fn remove(&mut self, id: FileId) {
+        let file = self.files_by_id.remove(&id).unwrap();
+        self.file_ids_by_path.remove(&file.key);
+        self.minicore_files.retain(|&file| file != id);
+        self.additional.remove(&id);
     }
 
     fn file_id(&self, key: &str) -> Option<FileId> {
@@ -2141,6 +2150,7 @@ impl MacroPool {
 }
 struct LoadedWorkspace {
     load: Arc<SharedLoadConfig>,
+    scope: Arc<scan::ScanScope>,
     build_inputs: Arc<()>,
     immutable: Vec<vfs::loader::Entry>,
     crates: BTreeMap<workspace::MacroSelection, FxHashMap<ide::Crate, Revision>>,
@@ -2161,6 +2171,7 @@ impl LoadedWorkspace {
                 files.set_exists(id, file.exists);
             } else {
                 files.insert(id, key.into(), file.path.clone(), file.exists);
+                files.additional.insert(id);
             }
             self.summary.files = files.files_by_id.len();
         }
@@ -2179,7 +2190,6 @@ struct PreparedWorkspaceLoad {
     id: WorkspaceId,
     workspace: LoadedWorkspace,
     texts: FxHashMap<FileId, Option<String>>,
-    scope: Arc<scan::ScanScope>,
 }
 
 struct BuildDataWorkspace {
@@ -2188,6 +2198,7 @@ struct BuildDataWorkspace {
     workspace: ProjectWorkspace,
     files: Arc<LoadedWorkspaceFiles>,
     source: Arc<ProcMacroSource>,
+    complete: bool,
 }
 
 struct BuildDataSnapshot {
@@ -2200,6 +2211,8 @@ struct PreparedBuildDataWorkspace {
     workspace: ProjectWorkspace,
     files: Arc<LoadedWorkspaceFiles>,
     source_root_config: SourceRootConfig,
+    scope: scan::ScanScope,
+    removed: Vec<FileId>,
     crate_graph: CrateGraphBuilder,
     source: Arc<ProcMacroSource>,
     macros: Vec<ProcMacroLoad>,
@@ -2297,22 +2310,38 @@ impl BuildDataSnapshot {
                     workspace,
                     files,
                     source,
+                    complete,
                 } = snapshot;
                 let mut source = (*source).clone();
                 if let Some(rejected) = &self.rejected {
                     source.bind(load.processes, rejected);
                 }
-                let source_root_config = workspace_source_root_config(&workspace);
+                let folders =
+                    load_cargo::ProjectFolders::new(std::slice::from_ref(&workspace), &[], None);
+                let mut roots = Vec::new();
                 let (crate_graph, paths) = workspace.to_crate_graph(
-                    &mut |path| files.existing_file_id(path),
+                    &mut |path| {
+                        let file = files.existing_file_id(path);
+                        roots.push((VfsPath::from(path.to_owned()), file.is_some()));
+                        file
+                    },
                     &load.cargo.extra_env,
                 );
                 source.paths = paths;
+                let scope = scan::ScanScope::new(folders.load, roots);
+                let removed = files
+                    .additional
+                    .iter()
+                    .copied()
+                    .filter(|id| complete && !scope.covers(&files.files_by_id[id].path))
+                    .collect();
                 PreparedBuildDataWorkspace {
                     id,
                     workspace,
                     files,
-                    source_root_config,
+                    source_root_config: folders.source_root_config,
+                    scope,
+                    removed,
                     crate_graph,
                     macros: source.pending(&load),
                     source: Arc::new(source),
@@ -2506,12 +2535,8 @@ impl SharedWorld {
                 ws.crates.len() > 1 && self.macro_views(id, ws).len() != ws.crates.len()
             })
         });
-        if changed {
-            unused.retain(|&id| !self.loaded_workspaces.values().any(|ws| ws._vfs.exists(id)));
-            let texts = unused.into_iter().map(|id| (id, None)).collect();
-            if let Err(error) = self.apply_base_inputs(texts, Default::default()) {
-                tracing::error!(%error, "failed to unload workspaces");
-            }
+        if changed && let Err(error) = self.release_files(unused) {
+            tracing::error!(%error, "failed to unload workspaces");
         }
         if old_files.is_empty() {
             return changed;

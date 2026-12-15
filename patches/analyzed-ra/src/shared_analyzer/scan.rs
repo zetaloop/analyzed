@@ -35,7 +35,7 @@ impl ScanScope {
         }
     }
 
-    fn covers(&self, path: &VfsPath) -> bool {
+    pub(super) fn covers(&self, path: &VfsPath) -> bool {
         let path = normalize_vfs_path(path);
         self.roots.contains_key(&path)
             || path
@@ -124,9 +124,12 @@ impl<'a> Scan<'a> {
                     });
                 }
                 for prev in &loads[..i] {
-                    load.conflicts(&prev.workspace, &prev.scope, &mut paths, |id, text| {
-                        prev.texts.get(&id).and_then(Option::as_deref) == Some(text)
-                    });
+                    load.conflicts(
+                        &prev.workspace,
+                        &prev.workspace.scope,
+                        &mut paths,
+                        |id, text| prev.texts.get(&id).and_then(Option::as_deref) == Some(text),
+                    );
                 }
             }
             paths.retain(|p| !observed.confirmed.contains(p));
@@ -155,7 +158,7 @@ impl<'a> Scan<'a> {
         if !reread.is_empty() {
             for (path, file) in &reread {
                 let key = path.to_string();
-                for index in world.base_file_workspaces(&[], &file.path, path, &key) {
+                for index in world.base_file_workspaces(&[], path, &key) {
                     let files = &world.loaded_workspaces[&index]._vfs;
                     if files.file_id(&key).is_some_and(|id| files.exists(id)) != file.exists {
                         rebuild.insert(index);
@@ -169,7 +172,8 @@ impl<'a> Scan<'a> {
         }
         for path in confirmed {
             if loads.iter().any(|l| {
-                l.scope.covers(&path) || l.workspace._vfs.file_id(&path.to_string()).is_some()
+                l.workspace.scope.covers(&path)
+                    || l.workspace._vfs.file_id(&path.to_string()).is_some()
             }) {
                 let file = world.disk_file(&path);
                 reread.insert(path, file);
@@ -205,7 +209,7 @@ impl<'a> Scan<'a> {
             .iter_mut()
             .map(|load| {
                 load.reconcile(&world.base_file_ids, &reread);
-                (load.id.clone(), load.scope.clone())
+                (load.id.clone(), load.workspace.scope.clone())
             })
             .collect();
         world.commit_workspace_batch(loads)?;
@@ -280,7 +284,7 @@ impl PreparedWorkspaceLoad {
             }
         }
         for (id, p) in other._vfs.iter() {
-            if other._vfs.exists(id) && !ws._vfs.contains_file(id) && self.scope.covers(p) {
+            if other._vfs.exists(id) && !ws._vfs.contains_file(id) && ws.scope.covers(p) {
                 paths.insert(normalize_vfs_path(p));
             }
         }
@@ -295,14 +299,14 @@ impl PreparedWorkspaceLoad {
         for (path, file) in changes {
             let key = path.to_string();
             let id = ws._vfs.file_id(&key);
-            if id.is_none() && !self.scope.covers(&file.path) {
+            if id.is_none() && !ws.scope.covers(&file.path) {
                 continue;
             }
             let id = id.unwrap_or_else(|| ids.resolve(key.clone()));
             ws.set_disk_file(id, &key, file);
             self.texts.insert(id, file.text.clone());
         }
-        if self.scope.roots.iter().any(|(path, exists)| {
+        if ws.scope.roots.iter().any(|(path, exists)| {
             ws._vfs
                 .file_id(&path.to_string())
                 .is_some_and(|id| ws._vfs.exists(id))

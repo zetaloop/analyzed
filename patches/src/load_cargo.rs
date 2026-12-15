@@ -54,7 +54,6 @@ fn patch_load_cargo_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
         "collect_proc_macros",
         "load_workspace_change",
         "source_root_for_path",
-        "workspace_source_root_config",
     ] {
         source
             .select(root())?

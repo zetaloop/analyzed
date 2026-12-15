@@ -16,6 +16,20 @@ pub(super) struct MacroSelection {
 }
 
 impl LoadedWorkspace {
+    fn inherit_file(
+        &mut self,
+        id: FileId,
+        file: &LoadedWorkspaceFile,
+        endings: Option<LineEndings>,
+    ) {
+        let files = Arc::make_mut(&mut self._vfs);
+        files.insert(id, file.key.clone(), file.path.clone(), file.exists);
+        files.additional.insert(id);
+        if let Some(endings) = endings {
+            Arc::make_mut(&mut self.line_endings).insert(id, endings);
+        }
+    }
+
     fn macro_settings(&self, settings: &MacroSettings) -> MacroSelection {
         let mut active = MacroSelection::default();
         if settings.expand_proc_attr_macros && settings.ignored_proc_macros.is_empty() {
@@ -136,6 +150,9 @@ impl SharedWorld {
                 load: loaded.load.clone(),
                 files: loaded._vfs.clone(),
                 source: loaded.input.proc_macro_source.clone(),
+                complete: build_scripts
+                    .as_ref()
+                    .is_ok_and(|scripts| scripts.error().is_none()),
             });
         }
         Ok(Some(BuildDataSnapshot {
@@ -155,8 +172,38 @@ impl SharedWorld {
         }) {
             return Ok(false);
         }
-        for prepared in prepared {
+        // A watched output can already be loaded by another workspace.
+        let inherited = prepared
+            .iter()
+            .map(|p| {
+                self.loaded_workspaces
+                    .values()
+                    .filter(|ws| !Arc::ptr_eq(&ws._vfs, &p.files))
+                    .flat_map(|ws| ws._vfs.additional.iter().map(move |&id| (ws, id)))
+                    .filter(|(ws, id)| !p.files.contains_file(*id) && ws._vfs.exists(*id))
+                    .filter_map(|(ws, id)| {
+                        let file = &ws._vfs.files_by_id[&id];
+                        p.scope
+                            .covers(&file.path)
+                            .then(|| (id, (file.clone(), ws.line_endings.get(&id).copied())))
+                    })
+                    .collect::<FxHashMap<_, _>>()
+            })
+            .collect::<Vec<_>>();
+        let mut unused = rustc_hash::FxHashSet::default();
+        for (prepared, inherited) in prepared.into_iter().zip(inherited) {
             let loaded = &mut self.loaded_workspaces[&prepared.id];
+            drop(prepared.files);
+            loaded.scope = Arc::new(prepared.scope);
+            for id in prepared.removed {
+                Arc::make_mut(&mut loaded._vfs).remove(id);
+                Arc::make_mut(&mut loaded.line_endings).remove(&id);
+                unused.insert(id);
+            }
+            for (id, (file, endings)) in inherited {
+                loaded.inherit_file(id, &file, endings);
+            }
+            loaded.summary.files = loaded._vfs.files_by_id.len();
             loaded.workspace = prepared.workspace;
             loaded.input.source_root_config = prepared.source_root_config;
             loaded.input.crate_graph = prepared.crate_graph;
@@ -169,8 +216,20 @@ impl SharedWorld {
                 prepared.source.client.as_ref().is_some_and(Result::is_ok);
             loaded.input.proc_macro_source = prepared.source;
         }
-        self.apply_base_inputs(Vec::new(), Default::default())?;
+        self.release_files(unused)?;
         Ok(true)
+    }
+
+    pub(super) fn release_files(
+        &mut self,
+        unused: rustc_hash::FxHashSet<FileId>,
+    ) -> anyhow::Result<()> {
+        let texts = unused
+            .into_iter()
+            .filter(|&id| !self.loaded_workspaces.values().any(|ws| ws._vfs.exists(id)))
+            .map(|id| (id, None))
+            .collect();
+        self.apply_base_inputs(texts, Default::default())
     }
 
     pub(super) fn build_data_pending(&self, workspace_ids: &[WorkspaceId]) -> bool {
@@ -354,9 +413,9 @@ impl SharedWorld {
         source.paths = loaded.proc_macro_paths;
         Ok(PreparedWorkspaceLoad {
             id,
-            scope: Arc::new(scan::ScanScope::new(loaded.entries, loaded.graph_roots)),
             texts: loaded.file_texts.into_iter().collect(),
             workspace: LoadedWorkspace {
+                scope: Arc::new(scan::ScanScope::new(loaded.entries, loaded.graph_roots)),
                 load: config.load.clone(),
                 summary: WorkspaceSummary {
                     root: summary_root,
@@ -399,11 +458,14 @@ impl SharedWorld {
         for loaded in loaded {
             let index = &loaded.id;
             if self.loaded_workspaces.contains_key(index) {
-                let old_files = Arc::clone(&self.loaded_workspaces[index]._vfs);
-                let old_line_endings = Arc::clone(&self.loaded_workspaces[index].line_endings);
-                let mut workspace = loaded.workspace;
-                self.preserve_workspace_files(&mut workspace, &old_files, &old_line_endings);
                 let old = &mut self.loaded_workspaces[index];
+                let mut workspace = loaded.workspace;
+                for (&id, file) in &old._vfs.files_by_id {
+                    if !workspace._vfs.contains_file(id) {
+                        workspace.inherit_file(id, file, old.line_endings.get(&id).copied());
+                    }
+                }
+                workspace.summary.files = workspace._vfs.files_by_id.len();
                 if old.line_endings != workspace.line_endings {
                     changed_files.extend(
                         old.line_endings
@@ -424,26 +486,6 @@ impl SharedWorld {
         }
 
         self.apply_base_inputs(file_texts, changed_files)
-    }
-
-    fn preserve_workspace_files(
-        &self,
-        workspace: &mut LoadedWorkspace,
-        old_files: &LoadedWorkspaceFiles,
-        old_line_endings: &BTreeMap<FileId, LineEndings>,
-    ) {
-        let files = Arc::make_mut(&mut workspace._vfs);
-        let line_endings = Arc::make_mut(&mut workspace.line_endings);
-        for (&file_id, file) in &old_files.files_by_id {
-            if !files.contains_file(file_id) {
-                files.insert(file_id, file.key.clone(), file.path.clone(), file.exists);
-                if let Some(&endings) = old_line_endings.get(&file_id) {
-                    line_endings.insert(file_id, endings);
-                }
-            }
-        }
-
-        workspace.summary.files = files.files_by_id.len();
     }
 
     pub(super) fn apply_base_inputs(
@@ -582,7 +624,6 @@ impl SharedWorld {
     pub(super) fn base_file_workspaces(
         &self,
         workspaces: &[WorkspaceId],
-        path: &VfsPath,
         normalized: &VfsPath,
         key: &str,
     ) -> Vec<WorkspaceId> {
@@ -590,9 +631,7 @@ impl SharedWorld {
             .iter()
             .filter(|(index, workspace)| {
                 workspace._vfs.file_id(key).is_some()
-                    || source_root_for_path(&workspace.input.source_root_config, path).is_some()
-                    || source_root_for_path(&workspace.input.source_root_config, normalized)
-                        .is_some()
+                    || workspace.scope.covers(normalized)
                     || (workspaces.contains(*index)
                         && common_path_prefix_len(key, &workspace.root_path)
                             == workspace.root_path.len())
@@ -616,8 +655,7 @@ impl SharedWorld {
         for (normalized_path, file) in files {
             let path = &file.path;
             let file_key = normalized_path.to_string();
-            let workspace_ids =
-                self.base_file_workspaces(workspaces, path, &normalized_path, &file_key);
+            let workspace_ids = self.base_file_workspaces(workspaces, &normalized_path, &file_key);
             let file_id = workspace_ids
                 .iter()
                 .find_map(|idx| self.loaded_workspaces[idx]._vfs.file_id(&file_key));

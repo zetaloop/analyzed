@@ -82,9 +82,7 @@ impl SharedAnalyzerRuntime {
                     .base_file(self.workspace_ids(), &source_path)
                     .filter(|&file_id| world.base_file_exists(self.workspace_ids(), file_id))
                 else {
-                    return world
-                        .source_root_for_path(self.workspace_ids(), &source_path)
-                        .is_some();
+                    return world.base_root_count != 0;
                 };
                 let db = world.host.raw_database();
                 db.file_text(base_file).text(db).as_ref() != text.as_str()
@@ -382,13 +380,8 @@ impl SharedWorld {
                 .filter(|&file_id| self.base_file_exists(workspaces, file_id));
             let base_source_root = match base_file {
                 Some(base_file) => self.source_root_for_file(base_file)?,
-                None => {
-                    let Some((source_root, _)) = self.source_root_for_path(workspaces, source_path)
-                    else {
-                        continue;
-                    };
-                    source_root
-                }
+                None if self.base_root_count == 0 => continue,
+                None => self.roots.slot(source_path),
             };
             required_files.entry(key.clone()).or_insert((
                 base_file,
@@ -416,16 +409,20 @@ impl SharedWorld {
                     let source_root = db.source_root(source_root_id).source_root(db);
 
                     for file_id in source_root.iter() {
-                        let Some(path) = source_root.path_for_file(&file_id).cloned() else {
+                        let Some(file) = view_workspaces.iter().find_map(|workspace| {
+                            workspace
+                                ._vfs
+                                .files_by_id
+                                .get(&file_id)
+                                .filter(|file| file.exists)
+                        }) else {
                             continue;
                         };
-                        let key = view_workspaces
-                            .iter()
-                            .find_map(|workspace| workspace._vfs.files_by_id.get(&file_id))
-                            .map_or_else(|| path_key(&path), |file| file.key.to_string());
-                        required_files
-                            .entry(key)
-                            .or_insert((Some(file_id), source_root_id, path));
+                        required_files.entry(file.key.to_string()).or_insert((
+                            Some(file_id),
+                            source_root_id,
+                            file.path.clone(),
+                        ));
                     }
                 }
             }

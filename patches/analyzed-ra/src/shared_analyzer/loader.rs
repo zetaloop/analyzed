@@ -123,7 +123,7 @@ impl Disk {
                 let logical = normalize_vfs_path(&file.path);
                 w.scans.confirm(&logical);
                 let key = logical.to_string();
-                let indexes = w.base_file_workspaces(workspaces, &file.path, &logical, &key);
+                let indexes = w.base_file_workspaces(workspaces, &logical, &key);
                 if indexes.is_empty() {
                     let kind = if file.exists {
                         let value = (file.text, file.line_endings);
