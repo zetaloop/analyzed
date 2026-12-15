@@ -11,7 +11,7 @@ use triomphe::Arc;
 use vfs::AbsPathBuf;
 
 use super::{
-    BuiltCrateData, Crate, CrateBuilder, CrateBuilderId, CrateGraphBuilder, FileId,
+    BuiltCrateData, Crate, CrateBuilder, CrateBuilderId, CrateGraphBuilder, FileId, FxIndexSet,
     ProcMacroLoadingError, SourceDatabase,
 };
 
@@ -79,14 +79,15 @@ impl CrateBuilder {
         data: &BuiltCrateData,
         candidates: &[Crate],
         shared_root: bool,
+        assigned: &FxIndexSet<Crate>,
     ) -> Slot {
-        if !shared_root && let [only] = candidates {
-            return Slot::Update(*only);
+        match candidates {
+            [] => return Slot::New,
+            [only] if !shared_root => return Slot::Update(*only),
+            _ => {}
         }
-        let mut expired = None;
         for &krate in candidates {
-            let current = krate.data(db);
-            if current == data
+            if krate.data(db) == data
                 && krate.extra_data(db) == &self.extra
                 && krate.cfg_options(db) == &self.cfg_options
                 && krate.env(db) == &self.env
@@ -94,16 +95,22 @@ impl CrateBuilder {
             {
                 return Slot::Exact(krate);
             }
-            // A retired pool can never supply an exact match for another live variant.
-            if let Some(Ok(library)) = current.proc_macro.as_deref()
-                && library.server.0.strong_count() == 0
-            {
-                expired = Some(krate);
+        }
+        if !shared_root {
+            return Slot::Update(candidates[0]);
+        }
+        // A later builder may still match a live variant from the previous graph.
+        let previous = crate::raw_all_crates(db);
+        for &krate in candidates {
+            if assigned.contains(&krate) {
+                continue;
+            }
+            let retired = matches!(krate.data(db).proc_macro.as_deref(),
+                Some(Ok(library)) if library.server.0.strong_count() == 0);
+            if retired || !previous.contains(&krate) {
+                return Slot::Update(krate);
             }
         }
-        if !shared_root && let Some(&old) = candidates.first() {
-            return Slot::Update(old);
-        }
-        expired.map_or(Slot::New, Slot::Update)
+        Slot::New
     }
 }

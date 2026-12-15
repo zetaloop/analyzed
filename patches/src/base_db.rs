@@ -96,7 +96,7 @@ fn patch_input(source: &mut Source) -> Result<(), Box<dyn Error>> {
     source
         .select(vacant.pattern("Entry::Vacant"))?
         .set_binding("variants::Slot::New")?;
-    source.select(go.clone().binding("crate_input").value().call("entry"))?.set_value("krate.slot(db, &crate_data, &candidates, duplicate_roots.contains(&crate_data.root_file_id))")?;
+    source.select(go.clone().binding("crate_input").value().call("entry"))?.set_value("krate.slot(db, &crate_data, &candidates, duplicate_roots.contains(&crate_data.root_file_id), all_crates)")?;
     source
         .select(go.binding("crate_input").value())?
         .add_arm("variants::Slot::Exact(input) => input")?;
