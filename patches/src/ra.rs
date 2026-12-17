@@ -1,10 +1,10 @@
 use std::{env, error::Error, fmt, fs, path::Path, time::Duration};
 
-use r#override::{Source, Sources, arm, item, root};
+use r#override::{PackageDir, Source, arm, item, root};
 
 const RA_REPOSITORY: &str = "rust-lang/rust-analyzer";
 
-pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
+pub(super) fn patch(sources: &mut PackageDir) -> Result<(), Box<dyn Error>> {
     restore_rust_analyzer_source(&sources.path("src")?)?;
     let revision = crate_git_revision(sources.directory())?
         .ok_or("ra_ap_rust-analyzer does not contain .cargo_vcs_info.json")?;
@@ -1284,7 +1284,7 @@ fn patch_driver_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn patch_slow_tests(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
+fn patch_slow_tests(sources: &mut PackageDir) -> Result<(), Box<dyn Error>> {
     let slow_tests = Path::new("tests/slow-tests");
     sources.edit(slow_tests.join("main.rs"), |source| {
         source

@@ -1,6 +1,6 @@
-use r#override::{Result, Sources, item, root};
+use r#override::{PackageDir, Result, item, root};
 
-pub(super) fn patch(sources: &mut Sources) -> Result<()> {
+pub(super) fn patch(sources: &mut PackageDir) -> Result<()> {
     sources.edit("src/lib.rs", |source| {
         source.select(root())?.mount_module("mod incremental", "incremental.rs")?;
         source.select(item("Message"))?.add_variant("Update(incremental::Update)")?;

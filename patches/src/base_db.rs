@@ -1,8 +1,8 @@
 use std::error::Error;
 
-use r#override::{Source, Sources, item, root};
+use r#override::{PackageDir, Source, item, root};
 
-pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
+pub(super) fn patch(sources: &mut PackageDir) -> Result<(), Box<dyn Error>> {
     sources.edit("src/input.rs", patch_input)?;
     sources.edit("src/lib.rs", |source| {
         source.select(root().import("UniqueCrateData"))?.remove()?;

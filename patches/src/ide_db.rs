@@ -1,8 +1,8 @@
-use r#override::{Source, Sources, item, root};
+use r#override::{PackageDir, Source, item, root};
 
 use std::error::Error;
 
-pub(super) fn patch(sources: &mut Sources) -> Result<(), Box<dyn Error>> {
+pub(super) fn patch(sources: &mut PackageDir) -> Result<(), Box<dyn Error>> {
     sources.edit("src/lib.rs", patch_ide_db_source)?;
     sources.edit("src/symbol_index.rs", patch_symbol_index_source)?;
     Ok(())
