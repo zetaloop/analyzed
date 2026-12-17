@@ -1,8 +1,9 @@
-use std::{env, fs, io, path::Path, process::Command};
+use std::{collections::BTreeMap, env, fs, io, path::Path, process::Command};
 
-use r#override::{Manifest, Package, Result, Workspace, item};
+use r#override::{Manifest, Package, PackageDir, Result, Workspace};
 
 mod base_db;
+mod hir;
 mod ide;
 mod ide_db;
 mod load_cargo;
@@ -17,21 +18,34 @@ fn main() -> Result<()> {
     let project: Manifest = toml::from_str(include_str!("../../Cargo.toml"))?;
     let version = project["workspace"]["package"]["version"].as_str().unwrap();
     let root = Package::load(env!("CARGO_MANIFEST_PATH"))?.dependency("ra_ap_rust-analyzer")?;
-    let base = root.dependency("hir")?.dependency("base-db")?;
-    let proc_api = root.dependency("proc-macro-api")?;
-    let notify = root.dependency("vfs-notify")?;
+    let hir = root.dependency("hir")?;
+    let ide_db = root.dependency("ide-db")?;
     let model = root.dependency("project-model")?;
-    let fixture = root.dependency("ide-db")?.dependency("test-fixture")?;
-    let workspace = Workspace::derive(&[root], &[base, proc_api, notify], version, |package| {
-        let name = package.data().name.as_str();
-        match name {
-            "ra_ap_rust-analyzer" => "analyzed-ra".into(),
-            name => format!(
-                "analyzed-ra-{}",
-                name.trim_start_matches("ra_ap_").replace('_', "-")
-            ),
-        }
-    })?;
+    let fixture = ide_db.dependency("test-fixture")?;
+
+    let mut edits = BTreeMap::new();
+    let mut patch = |package: Package, edit: fn(&mut PackageDir) -> Result<()>| {
+        edits.insert(package.data().id.clone(), edit);
+        package
+    };
+    let dependencies = [
+        patch(hir.dependency("base-db")?, base_db::patch),
+        patch(hir.dependency("hir-def")?, hir::def),
+        patch(hir.dependency("hir-expand")?, hir::expand),
+        patch(hir.dependency("hir-ide")?, hir::test_db),
+        patch(root.dependency("ide")?, ide::patch),
+        patch(ide_db, ide_db::patch),
+        patch(root.dependency("load-cargo")?, load_cargo::patch),
+        patch(root.dependency("proc-macro-api")?, proc_macro_api::patch),
+        patch(model.clone(), project_model::patch),
+        patch(root.dependency("vfs-notify")?, notify::patch),
+    ];
+    let workspace = Workspace::derive(
+        &[patch(root, ra::patch)],
+        &dependencies,
+        version,
+        package_name,
+    )?;
     let fixture = workspace
         .dependency(&fixture)
         .ok_or("missing test fixture")?;
@@ -39,44 +53,10 @@ fn main() -> Result<()> {
         .dependency(&model)
         .ok_or("missing project model")?;
     workspace.patch(&out, |name, sources| {
-        let package = sources.package().clone();
-        match name {
-            "analyzed-ra-vfs-notify" => notify::patch(sources)?,
-            "analyzed-ra-proc-macro-api" => proc_macro_api::patch(sources)?,
-            "analyzed-ra-base-db" => base_db::patch(sources)?,
-            "analyzed-ra-hir-def" | "analyzed-ra-hir-ide" => {
-                if name == "analyzed-ra-hir-def" {
-                    sources.edit("src/nameres/collector.rs", |source| {
-                        source.select(item("export_proc_macro").call("enabled"))?.wrap("self.def_map.krate.data(self.db).proc_macro.as_deref().and_then(|library| library.as_ref().ok()).map_or_else(|| _, |library| library.attributes)")
-                    })?;
-                }
-                sources.edit("src/test_db.rs", |source| {
-                    source
-                        .select(r#override::root())?
-                        .mount_module("mod visibility", "test_visibility.rs")
-                })?
-            }
-            "analyzed-ra-hir-expand" => {
-                sources.edit("src/change.rs", |source| {
-                    let apply = item("ChangeWithProcMacros::apply");
-                    source
-                        .select(apply.clone())?
-                        .set_return_type("Option<base_db::CratesIdMap>")?;
-                    source.select(apply.if_expr())?.wrap("{ _; crates_id_map }")
-                })?;
-                sources.edit("src/proc_macro.rs", |source| {
-                    source
-                        .select(r#override::root())?
-                        .mount_module("mod remap", "remap.rs")
-                })?;
-            }
-            "analyzed-ra" => ra::patch(sources)?,
-            "analyzed-ra-ide" => ide::patch(sources)?,
-            "analyzed-ra-ide-db" => ide_db::patch(sources)?,
-            "analyzed-ra-load-cargo" => load_cargo::patch(sources)?,
-            "analyzed-ra-project-model" => project_model::patch(sources)?,
-            _ => {}
+        if let Some(edit) = edits.get(&sources.package().data().id) {
+            edit(sources)?;
         }
+        let package = sources.package().clone();
         let overlay = patches.join(name);
         if overlay.is_dir() {
             add_files(&overlay, sources.directory())?;
@@ -193,6 +173,16 @@ fn main() -> Result<()> {
         return Err("could not resolve the patched workspace".into());
     }
     Ok(())
+}
+
+fn package_name(package: &Package) -> String {
+    match package.data().name.as_str() {
+        "ra_ap_rust-analyzer" => "analyzed-ra".into(),
+        name => format!(
+            "analyzed-ra-{}",
+            name.trim_start_matches("ra_ap_").replace('_', "-")
+        ),
+    }
 }
 
 fn add_files(from: &Path, to: &Path) -> Result<()> {
