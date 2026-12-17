@@ -21,7 +21,6 @@ fn main() -> Result<()> {
     let hir = root.dependency("hir")?;
     let ide_db = root.dependency("ide-db")?;
     let model = root.dependency("project-model")?;
-    let fixture = ide_db.dependency("test-fixture")?;
 
     let mut edits = BTreeMap::new();
     let mut patch = |package: Package, edit: fn(&mut PackageDir) -> Result<()>| {
@@ -34,7 +33,7 @@ fn main() -> Result<()> {
         patch(hir.dependency("hir-expand")?, hir::expand),
         patch(hir.dependency("hir-ide")?, hir::test_db),
         patch(root.dependency("ide")?, ide::patch),
-        patch(ide_db, ide_db::patch),
+        patch(ide_db.clone(), ide_db::patch),
         patch(root.dependency("load-cargo")?, load_cargo::patch),
         patch(root.dependency("proc-macro-api")?, proc_macro_api::patch),
         patch(model.clone(), project_model::patch),
@@ -46,12 +45,12 @@ fn main() -> Result<()> {
         version,
         package_name,
     )?;
-    let fixture = workspace
-        .dependency(&fixture)
-        .ok_or("missing test fixture")?;
+    let tests = test_dependencies(&workspace, &ide_db)?;
     let model = workspace
         .dependency(&model)
         .ok_or("missing project model")?;
+    let mut hir_tests = tests.clone();
+    hir_tests.insert("project-model".into(), model.into());
     workspace.patch(&out, |name, sources| {
         if let Some(edit) = edits.get(&sources.package().data().id) {
             edit(sources)?;
@@ -66,7 +65,7 @@ fn main() -> Result<()> {
             "analyzed-ra" | "analyzed-ra-ide" | "analyzed-ra-ide-db"
         );
         sources.manifest(|manifest| {
-            let info = manifest["package"].as_table_mut().unwrap();
+            let info = table(manifest, "package");
             info.insert(
                 "repository".into(),
                 project["workspace"]["package"]["repository"].clone(),
@@ -78,62 +77,38 @@ fn main() -> Result<()> {
             info.insert("readme".into(), "README.md".into());
             info.insert(
                 "exclude".into(),
-                vec![
-                    ".override-source",
-                    "Cargo.toml.orig",
-                    ".cargo_vcs_info.json",
-                    "Cargo.lock",
-                ]
-                .into(),
+                vec![".override-source", "Cargo.lock"].into(),
             );
-            manifest["lib"]
-                .as_table_mut()
-                .unwrap()
-                .insert("test".into(), parity.into());
-            if name == "analyzed-ra-base-db" {
-                manifest["dependencies"]
-                    .as_table_mut()
-                    .unwrap()
-                    .insert("smallvec".into(), "1".into());
-            }
-            if name == "analyzed-ra-project-model" {
-                manifest["dependencies"]
-                    .as_table_mut()
-                    .unwrap()
-                    .insert("same-file".into(), "1".into());
-            }
-            if name == "analyzed-ra-proc-macro-api" {
-                manifest.insert("dev-dependencies".into(), toml::toml! {
-                    proc-macro-api = { package = "analyzed-ra-proc-macro-api", path = ".", features = ["in-ra", "in-proc-macro-srv"] }
-                }.into());
-            }
-            if matches!(
-                name,
-                "analyzed-ra"
-                    | "analyzed-ra-hir-def"
-                    | "analyzed-ra-hir-ide"
-                    | "analyzed-ra-ide"
-                    | "analyzed-ra-ide-assists"
-                    | "analyzed-ra-ide-completion"
-                    | "analyzed-ra-ide-diagnostics"
-                    | "analyzed-ra-ide-ssr"
-            ) {
-                let upstream = format!("={}", package.data().version);
-                let mut dev = toml::toml! {
-                    expect-test = "1.5.1"
-                    test-fixture = (fixture.clone())
-                    test-utils = { package = "ra_ap_test_utils", version = (upstream) }
-                };
-                if name == "analyzed-ra-hir-ide" {
-                    dev.insert("project-model".into(), model.clone().into());
+            table(manifest, "lib").insert("test".into(), parity.into());
+            match name {
+                "analyzed-ra-base-db" => {
+                    table(manifest, "dependencies").insert("smallvec".into(), "1".into());
                 }
-                manifest.insert("dev-dependencies".into(), dev.into());
+                "analyzed-ra-project-model" => {
+                    table(manifest, "dependencies").insert("same-file".into(), "1".into());
+                }
+                "analyzed-ra" => {
+                    manifest["package"]["build"] = false.into();
+                    manifest.remove("bin");
+                    manifest["test"][0]["name"] = "lsp_parity".into();
+                }
+                _ => {}
             }
-            if name == "analyzed-ra" {
-                manifest["package"]["build"] = false.into();
-                manifest.remove("bin");
-                manifest["test"][0]["name"] = "lsp_parity".into();
-            }
+            let dev = match name {
+                "analyzed-ra-proc-macro-api" => toml::toml! {
+                    proc-macro-api = { package = (name), path = ".", features = ["in-ra", "in-proc-macro-srv"] }
+                },
+                "analyzed-ra-hir-ide" => hir_tests.clone(),
+                "analyzed-ra"
+                | "analyzed-ra-hir-def"
+                | "analyzed-ra-ide"
+                | "analyzed-ra-ide-assists"
+                | "analyzed-ra-ide-completion"
+                | "analyzed-ra-ide-diagnostics"
+                | "analyzed-ra-ide-ssr" => tests.clone(),
+                _ => return Ok(()),
+            };
+            table(manifest, "dev-dependencies").extend(dev);
             Ok(())
         })?;
         let upstream = &package.data().name;
@@ -183,6 +158,32 @@ fn package_name(package: &Package) -> String {
             name.trim_start_matches("ra_ap_").replace('_', "-")
         ),
     }
+}
+
+fn table<'a>(manifest: &'a mut Manifest, section: &str) -> &'a mut Manifest {
+    manifest
+        .entry(section)
+        .or_insert_with(|| Manifest::new().into())
+        .as_table_mut()
+        .unwrap()
+}
+
+fn test_dependencies(workspace: &Workspace, ide_db: &Package) -> Result<Manifest> {
+    let fixture = workspace
+        .dependency(&ide_db.dependency("test-fixture")?)
+        .ok_or("missing test fixture")?;
+    let utils = ide_db.dependency("test-utils")?;
+    let expect = ide_db
+        .data()
+        .dependencies
+        .iter()
+        .find(|dep| dep.name == "expect-test")
+        .ok_or("missing expect-test")?;
+    Ok(toml::toml! {
+        expect-test = (expect.req.to_string())
+        test-fixture = (fixture)
+        test-utils = { package = (utils.data().name.as_str()), version = (format!("={}", utils.data().version)) }
+    })
 }
 
 fn add_files(from: &Path, to: &Path) -> Result<()> {
