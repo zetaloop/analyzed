@@ -85,13 +85,7 @@ pub(super) fn patch(sources: &mut PackageDir) -> Result<(), Box<dyn Error>> {
     sources.edit("src/mem_docs.rs", |source| {
         source.select(item("MemDocs::contains"))?.remove()
     })?;
-    let pool = sources.read("src/task_pool.rs")?;
-    sources.edit("src/main_loop.rs", |source| {
-        source
-            .select(item("GlobalState::handle_task").call("spawn"))?
-            .add_argument("&self.config.environment")?;
-        patch_main_loop_source(source, &pool)
-    })?;
+    sources.edit("src/main_loop.rs", patch_main_loop_source)?;
     sources.edit("src/op_queue.rs", patch_op_queue_source)?;
     sources.edit("src/reload.rs", patch_reload_source)?;
     sources.edit("src/session.rs", patch_session_source)?;
@@ -597,7 +591,10 @@ fn patch_global_state_source(source: &mut Source) -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
-fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<dyn Error>> {
+fn patch_main_loop_source(source: &mut Source) -> Result<(), Box<dyn Error>> {
+    source
+        .select(item("GlobalState::handle_task").call("spawn"))?
+        .add_argument("&self.config.environment")?;
     let files = item("GlobalState::handle_vfs_msg");
     source.select(root().import("VfsPath"))?.remove()?;
     source.describe("Event::Vfs(message)")?;
@@ -633,18 +630,6 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
     ] {
         source.select(root().import(import))?.remove()?;
     }
-    let spawn = pool.declaration(
-        root()
-            .implementation("TaskPool<T>")
-            .item("spawn")
-            .parameter("task"),
-    )?;
-    let spawn_with_sender = pool.declaration(
-        root()
-            .implementation("TaskPool<T>")
-            .item("spawn_with_sender")
-            .parameter("task"),
-    )?;
     source.select(root())?.add_use("pub use crate::shared_analyzer::run_shared_rust_analyzer_lsp_session_with_config as main_loop;")?;
     source.select(item("main_loop"))?.rename("run")?;
     source
@@ -713,7 +698,7 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
 
     let task = item("GlobalState::spawn_discover_tests")
         .call("spawn")
-        .argument(&spawn);
+        .argument("task");
     source
         .select(task.clone().call("snapshot"))?
         .redirect("pending_snapshot")?;
@@ -754,7 +739,7 @@ fn patch_main_loop_source(source: &mut Source, pool: &Source) -> Result<(), Box<
             .redirect("pending_snapshot")?;
         let callback = scope
             .call("spawn_with_sender")
-            .argument(&spawn_with_sender)
+            .argument("task")
             .closure()
             .has(root().parameter("sender"));
         source
@@ -1301,7 +1286,7 @@ fn patch_slow_tests(sources: &mut PackageDir) -> Result<(), Box<dyn Error>> {
     sources.edit(slow_tests.join("cli.rs"), |source| {
         let ssr = item("ssr_preserves_crlf");
         source
-            .select(ssr.clone().call("toolchain::command").argument("cmd"))?
+            .select(ssr.clone().call("toolchain::command").macro_call("env"))?
             .set_value("\"rust-analyzer\"")?;
         source
             .select(ssr.call("output"))?
