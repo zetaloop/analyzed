@@ -51,7 +51,7 @@ fn main() -> Result<()> {
         .ok_or("missing project model")?;
     let mut hir_tests = tests.clone();
     hir_tests.insert("project-model".into(), model.into());
-    workspace.patch(&out, |name, sources| {
+    let edit_member = |name: &str, sources: &mut PackageDir| -> Result<()> {
         if let Some(edit) = edits.get(&sources.package().data().id) {
             edit(sources)?;
         }
@@ -125,29 +125,35 @@ fn main() -> Result<()> {
             }
         }
         Ok(())
-    })?;
-    let mut workspace: Manifest = toml::from_str(&fs::read_to_string(out.join("Cargo.toml"))?)?;
-    workspace.insert("profile".into(), project["profile"].clone());
-    fs::write(out.join("Cargo.toml"), toml::to_string(&workspace)?)?;
-    fs::copy(
-        patches.join("workspace/clippy.toml"),
-        out.join("clippy.toml"),
-    )?;
-    fs::create_dir_all(out.join(".cargo"))?;
-    fs::write(
-        out.join(".cargo/config.toml"),
-        "[env]\nCARGO_WORKSPACE_DIR = { value = \".\", relative = true }\n",
-    )?;
-    fs::copy(out.join("analyzed-ra/Cargo.lock"), out.join("Cargo.lock"))?;
-    if !Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .args(["update", "--workspace"])
-        .current_dir(out)
-        .status()?
-        .success()
-    {
-        return Err("could not resolve the patched workspace".into());
-    }
-    Ok(())
+    };
+    workspace.patch(out, |dir| {
+        for (name, sources) in dir.members() {
+            edit_member(name, sources)?;
+        }
+        dir.manifest(|manifest| {
+            manifest.insert("profile".into(), project["profile"].clone());
+            Ok(())
+        })?;
+        fs::copy(
+            patches.join("workspace/clippy.toml"),
+            dir.path("clippy.toml")?,
+        )?;
+        fs::create_dir_all(dir.path(".cargo")?)?;
+        fs::write(
+            dir.path(".cargo/config.toml")?,
+            "[env]\nCARGO_WORKSPACE_DIR = { value = \".\", relative = true }\n",
+        )?;
+        fs::copy(dir.path("analyzed-ra/Cargo.lock")?, dir.path("Cargo.lock")?)?;
+        if !Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .args(["update", "--workspace"])
+            .current_dir(dir.directory())
+            .status()?
+            .success()
+        {
+            return Err("could not resolve the patched workspace".into());
+        }
+        Ok(())
+    })
 }
 
 fn package_name(package: &Package) -> String {

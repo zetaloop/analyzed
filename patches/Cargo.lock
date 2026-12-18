@@ -422,7 +422,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1055,9 +1055,9 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "override"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc1c5d3e9b2dbe1ccb66d135dede98eb6d52a617c59ea3716292d72927d61720"
+checksum = "8365371ff56e82efd88fb7d061e15f11fb7a1d23f476d9378f89d825cd7ecd16"
 dependencies = [
  "cargo-config2",
  "cargo_metadata",
@@ -1084,9 +1084,9 @@ dependencies = [
 
 [[package]]
 name = "override-base-db"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a74c315272c9e798ccf5fca8fe16a3fba22dddc6a9f2afc15296b27f35db7d7"
+checksum = "f7b8126cbb3cbc6121beeaaf86c18f6607606dcc69c48b15fdcb55e21aa4d3d3"
 dependencies = [
  "dashmap",
  "indexmap",
@@ -1105,9 +1105,9 @@ dependencies = [
 
 [[package]]
 name = "override-cfg"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c5a8dbd8abbd9b7abfa42f4abc18828b00f0b21798d0393f975a4cada6e24ca"
+checksum = "29d7f5c886311af21ac8eb8fb6e8a661a3e66a0af09393af8a418510794cf831"
 dependencies = [
  "override-syntax",
  "override-tt",
@@ -1118,9 +1118,9 @@ dependencies = [
 
 [[package]]
 name = "override-format"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5af1e4265b24edd881c6a861690ba3245ab196fa3b5821bb3d73f2abf25dd450"
+checksum = "be89bcf35f3f9f79880ae7bfc3e03727f2836bbcdca72e46400300830133b047"
 dependencies = [
  "override-lexer",
  "rustc-literal-escaper",
@@ -1128,9 +1128,9 @@ dependencies = [
 
 [[package]]
 name = "override-hir"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64f34fbb390a004c8ae0ca23172a5a46e3ace7e05122319ea402d5959996e62b"
+checksum = "04f4f3a034eb945c8bf822b5415d9e133cdef13d2963fd573192ed270fd34864"
 dependencies = [
  "arrayvec",
  "either",
@@ -1157,9 +1157,9 @@ dependencies = [
 
 [[package]]
 name = "override-hir-analysis"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddf60feb28870fa4d9e34b4d9ce1f9ca6f3fc07fd604f2f0c67529e3ae9119f3"
+checksum = "be9a66372da9614e458567ee4c237c0d04c5087402e22db6ffc5e032a66f9d63"
 dependencies = [
  "la-arena",
  "override-base-db",
@@ -1177,9 +1177,9 @@ dependencies = [
 
 [[package]]
 name = "override-hir-def"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "162fb374820b2a9185d876345d75cc525529a1f06b0c5cca8e79b03d099b7d88"
+checksum = "4bd5addf3d00b5de1bcd9e3b746d701fac7927ef0728283b7e1fe0cf62692c15"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1213,9 +1213,9 @@ dependencies = [
 
 [[package]]
 name = "override-hir-expand"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "690b4115606a2c245fde4fd27b958f107e33ee5941aac2ab8b852c3eed0d1f4d"
+checksum = "3d918dad7c3b0abe376b143b37521332dd57f7a857828566ed5bd3e0480329b7"
 dependencies = [
  "cov-mark",
  "either",
@@ -1240,9 +1240,9 @@ dependencies = [
 
 [[package]]
 name = "override-hir-ide"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "880a0a1c89120843d7d4478ca61cac420aa540c844ec36225a8ea414718a895b"
+checksum = "1f1d435585c1d0c725f16b3b8e45c4ba0b755746d7d1ca3ce5c1052c77cbee8f"
 dependencies = [
  "cov-mark",
  "either",
@@ -1273,9 +1273,9 @@ dependencies = [
 
 [[package]]
 name = "override-hir-ty"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05c8b0f769614694b65a8663b583fba86172e83e6edd8d1d6ddf18a82394267d"
+checksum = "7c3c9fd94e5849c179ee3fe189f5c60bed6596a22f8813b2ec926e4fcb47c631"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1315,18 +1315,18 @@ dependencies = [
 
 [[package]]
 name = "override-lexer"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a006dda8d9e093262ebd46713fb7bf2bedd4e75c8aef988ff4f32a7708e2b92"
+checksum = "b2a10a8a7c71d4e02728519730968442d118aafe3b28ec7b1d35206021e19dcf"
 dependencies = [
  "memchr",
 ]
 
 [[package]]
 name = "override-mbe"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9c5bbf3d3008b7706ff8339b035bb976c572824cae66f73e9a139db0659c9c6"
+checksum = "265a2d7e5a109bbad7e18afaf5b13ea495ae956a61eb486ec89e2acbaa54671e"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1345,9 +1345,9 @@ dependencies = [
 
 [[package]]
 name = "override-parser"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f4f3b05490f3a26ce31171d7e12c7b3ad90294b6f83b3f05fac1ab54e2527a1"
+checksum = "8e62a09cbf66937f0f385b297cb22712f036a3fc03e0a4fd26f556b43c866ddd"
 dependencies = [
  "drop_bomb",
  "override-lexer",
@@ -1360,9 +1360,9 @@ dependencies = [
 
 [[package]]
 name = "override-span"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b6fa339336532b02950d2c0c92cfa7e0b7db05fb4fd66b85cf9b4136bbeb177"
+checksum = "2268ef4f6a2968b08fbff7d7c6f1df082d2ad3ddac919c2ed796aa8fe9e157bc"
 dependencies = [
  "hashbrown 0.17.2",
  "la-arena",
@@ -1376,9 +1376,9 @@ dependencies = [
 
 [[package]]
 name = "override-syntax"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57b82c57b1f4bdbf0511859b092344af988d82ae938d815b1cb845a19efe92b8"
+checksum = "9358474325633c46f77c0a6c57f6348591cdd6e4f5fb9557db72a499ab99c81f"
 dependencies = [
  "either",
  "itertools",
@@ -1396,9 +1396,9 @@ dependencies = [
 
 [[package]]
 name = "override-syntax-bridge"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e09bdb6f67e9127ad2f0c06c67deb20b3f382c1763129da90c7e36e2117a38aa"
+checksum = "f57a157b43274e70858dab3a0e3b2b07d4e7eb49470e3d09bf3cea8689698081"
 dependencies = [
  "override-parser",
  "override-span",
@@ -1411,9 +1411,9 @@ dependencies = [
 
 [[package]]
 name = "override-tt"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c14cc963de93100f635827020244ebb5da4ebfc671b8a31ba3c768b71c17a398"
+checksum = "dbc6fd877ffc00bd159ed532da574b2d3a9b7876d253342d66d42a38fc08b787"
 dependencies = [
  "arrayvec",
  "override-lexer",
@@ -2780,7 +2780,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3068,7 +3068,7 @@ dependencies = [
  "fastrand",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3445,7 +3445,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
