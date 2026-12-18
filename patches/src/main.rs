@@ -75,10 +75,6 @@ fn main() -> Result<()> {
                 format!("The analyzed build of {}", package.data().name).into(),
             );
             info.insert("readme".into(), "README.md".into());
-            info.insert(
-                "exclude".into(),
-                vec![".override-source", "Cargo.lock"].into(),
-            );
             table(manifest, "lib").insert("test".into(), parity.into());
             match name {
                 "analyzed-ra-base-db" => {
